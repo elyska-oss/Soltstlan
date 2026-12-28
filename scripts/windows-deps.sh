@@ -7,7 +7,7 @@ if [[ ${MSYSTEM:-} != UCRT64 ]]; then
 fi
 packages=(
   git
-  mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,cppwinrt}
+  mingw-w64-ucrt-x86_64-{gcc,libatomic,cmake,ninja,pkgconf,cppwinrt}
   mingw-w64-ucrt-x86_64-{curl-winssl,MinHook,miniupnpc,libvpl}
   mingw-w64-ucrt-x86_64-{nlohmann-json,nsis,openssl,opus,zlib}
 )
