@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0-alpha.2 (2026-12-28)
+
 Soltstlan targets Windows x64 hosts on trusted local networks. The initial development series starts from [Apollo `adc5c5a0`](https://github.com/ClassicOldSong/Apollo/commit/adc5c5a0bd80831ce495434bb16aee2cd4175fb8).
 
 ### Windows host
@@ -23,3 +25,8 @@ Soltstlan targets Windows x64 hosts on trusted local networks. The initial devel
 - Add Windows build and packaging checks, dependency verification, checksums and CycloneDX inventories. Support [manually requested release drafts](docs/releasing.md).
 
 See [upgrade guidance](docs/security-hardening.md#upgrading-an-existing-host) before installing over an existing configuration.
+
+### Alpha limitations
+
+- The Windows x64 installer is unsigned. Use the published checksums to check the download.
+- Test TV standby, HDR, color settings and HDMI audio on your own hardware before relying on automatic switching. Keep a local way to recover the display.
