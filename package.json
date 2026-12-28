@@ -5,8 +5,8 @@
   "scripts": {
     "test": "node --test tests/web/*.test.js",
     "test:security-ui": "node --test tests/web/security-ui.js",
-    "build": "vite build --debug",
-    "build-clean": "vite build --debug --emptyOutDir",
+    "build": "vite build",
+    "build-clean": "vite build --emptyOutDir",
     "dev": "vite build --watch",
     "serve": "serve ./tests/fixtures/http --no-port-switching"
   },
