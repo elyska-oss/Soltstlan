@@ -5,10 +5,14 @@
 // test imports
 #include "../tests_common.h"
 
+// standard imports
+#include <cstdlib>
+
 // lib imports
 #include <curl/curl.h>
 
 // local imports
+#include <src/file_handler.h>
 #include <src/httpcommon.h>
 
 struct UrlEscapeTest: testing::TestWithParam<std::tuple<std::string, std::string>> {};
@@ -51,7 +55,12 @@ TEST_P(DownloadFileTest, Run) {
   const auto &[url, filename] = GetParam();
   const std::string test_dir = platf::appdata().string() + "/tests/";
   std::string path = test_dir + filename;
-  ASSERT_TRUE(http::download_file(url, path, CURL_SSLVERSION_TLSv1_0));
+  const auto *fixture = std::getenv("SOLTSTLAN_TEST_HTTP");
+  const auto source = fixture ? std::string(fixture) + "/" + filename : url;
+  ASSERT_TRUE(http::download_file(source, path, CURL_SSLVERSION_TLSv1_0));
+  if (fixture) {
+    ASSERT_EQ(file_handler::read_file(path.c_str()), filename + "\n");
+  }
 }
 
 #ifdef SUNSHINE_BUILD_FLATPAK

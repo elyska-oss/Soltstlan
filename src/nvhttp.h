@@ -79,6 +79,10 @@ namespace nvhttp {
    */
   void setup(const std::string &pkey, const std::string &cert);
 
+#ifdef SUNSHINE_TESTS
+  std::vector<crypto::p_named_cert_t> take_paired_clients_for_test();
+#endif
+
   class SunshineHTTPS: public SimpleWeb::HTTPS {
   public:
     SunshineHTTPS(boost::asio::io_context &io_context, boost::asio::ssl::context &ctx):

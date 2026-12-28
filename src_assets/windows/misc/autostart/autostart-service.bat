@@ -1,4 +1,3 @@
 @echo off
-
-rem Set the service to auto-start
-sc config ApolloService start= auto
+sc config SoltstlanService start= auto || exit /b 1
+net start SoltstlanService

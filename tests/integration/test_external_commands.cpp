@@ -11,7 +11,9 @@
 #include <vector>
 
 // lib includes
-#include <boost/process/v1.hpp>
+#include <boost/filesystem/path.hpp>
+#include <boost/process/v1/child.hpp>
+#include <boost/process/v1/environment.hpp>
 
 // local includes
 #include "src/platform/common.h"

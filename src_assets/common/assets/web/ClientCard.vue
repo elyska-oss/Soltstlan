@@ -29,14 +29,14 @@
         {
             platform: 'iOS',
             icon: 'fa-brands fa-apple',
-            name: 'Coming soon...',
-            link: ''
+            name: 'Moonlight',
+            link: 'https://moonlight-stream.org/'
         },
         {
             platform: 'Desktop',
             icon: 'fa-solid fa-desktop',
-            name: 'Coming soon...',
-            link: ''
+            name: 'Moonlight',
+            link: 'https://moonlight-stream.org/'
         }
     ]
 

@@ -4,20 +4,20 @@ cmake_minimum_required(VERSION 3.20)
 # `cmake_path(CONVERT ... TO_NATIVE_PATH_LIST ...)` requires 3.20
 # todo - set this conditionally
 
-project(Apollo VERSION 0.0.0
-        DESCRIPTION "Self-hosted game stream host for Artemis"
-        HOMEPAGE_URL "https://github.com/ClassicOldSong/Apollo")
+project(Soltstlan VERSION 0.1.0
+        DESCRIPTION "Windows-first, low-latency game streaming host for trusted LANs"
+        HOMEPAGE_URL "https://github.com/elyska-oss/Soltstlan")
 
 set(PROJECT_LICENSE "GPL-3.0-only")
+if(WIN32)
+    set(PROJECT_FQDN "io.github.elyska-oss.Soltstlan")
+else()
+    # Existing Unix package templates use this identifier in their filenames.
+    set(PROJECT_FQDN "dev.lizardbyte.app.Sunshine")
+endif()
 
-set(PROJECT_FQDN "dev.lizardbyte.app.Sunshine")
-
-set(PROJECT_BRIEF_DESCRIPTION "GameStream host for Artemis")  # must be <= 35 characters
-
-set(PROJECT_LONG_DESCRIPTION "Offering low latency, cloud gaming server capabilities with support for AMD, Intel, \
-and Nvidia GPUs for hardware encoding. Software encoding is also available. You can connect to Apollo from any \
-Artemis client on a variety of devices. A web UI is provided to allow configuration, and client pairing, from \
-your favorite web browser. Pair from the local server or any mobile device.")
+set(PROJECT_BRIEF_DESCRIPTION "LAN game streaming host")
+set(PROJECT_LONG_DESCRIPTION "Soltstlan streams games and desktops over trusted local networks to Moonlight and Artemis clients. Configure the host and pair clients through the web UI.")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "Setting build type to 'Release' as none was specified.")

@@ -1,7 +1,6 @@
 # windows specific target definitions
-set_target_properties(sunshine PROPERTIES LINK_SEARCH_START_STATIC 1)
-set(CMAKE_FIND_LIBRARY_SUFFIXES ".dll")
-find_library(ZLIB ZLIB1)
+set_target_properties(sunshine PROPERTIES OUTPUT_NAME soltstlan LINK_SEARCH_START_STATIC 1)
+find_file(ZLIB_RUNTIME zlib1.dll PATHS ENV PATH REQUIRED)
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         $<TARGET_OBJECTS:sunshine_rc_object>
         Windowsapp.lib

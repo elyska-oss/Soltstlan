@@ -115,3 +115,21 @@ if (WIN32)
     # this fixes libcurl linking errors when using non MSYS2 version of CMake
     set_target_properties(${PROJECT_NAME} PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
+
+# Run from this directory so the integration fixtures resolve as in an IDE.
+if(WIN32)
+    find_program(NODE_EXECUTABLE node REQUIRED)
+    set(integration_filter "ConfigConsistencyTest.*:LocaleConsistencyTest.*:ExternalCommands/*")
+    set(hardware_filter "EncoderVariants/*:Configurations/AudioTest.*")
+    add_test(NAME host-unit
+            COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/web/run-with-http.js"
+                    $<TARGET_FILE:test_sunshine>
+                    "--gtest_filter=-${integration_filter}:${hardware_filter}"
+                    --gtest_output=xml:unit.xml)
+    add_test(NAME host-integration COMMAND test_sunshine
+            "--gtest_filter=${integration_filter}" --gtest_output=xml:integration.xml)
+    add_test(NAME host-hardware COMMAND test_sunshine
+            "--gtest_filter=${hardware_filter}" --gtest_output=xml:hardware.xml)
+    set_tests_properties(host-hardware PROPERTIES LABELS hardware)
+    set_tests_properties(host-unit host-integration host-hardware PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+endif()

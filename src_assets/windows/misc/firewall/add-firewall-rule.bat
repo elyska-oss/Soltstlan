@@ -1,11 +1,7 @@
 @echo off
-
-rem Get sunshine root directory
+setlocal
 for %%I in ("%~dp0\..") do set "ROOT_DIR=%%~fI"
-
-set RULE_NAME=Apollo
-set PROGRAM_BIN="%ROOT_DIR%\sunshine.exe"
-
-rem Add the rule
-netsh advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=tcp program=%PROGRAM_BIN% enable=yes
-netsh advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=udp program=%PROGRAM_BIN% enable=yes
+call "%~dp0delete-firewall-rule.bat"
+for %%P in (tcp udp) do (
+    netsh advfirewall firewall add rule name="Soltstlan" dir=in action=allow protocol=%%P program="%ROOT_DIR%\soltstlan.exe" profile=private remoteip=localsubnet enable=yes || exit /b 1
+)

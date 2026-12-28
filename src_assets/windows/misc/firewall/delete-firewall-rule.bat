@@ -1,6 +1,4 @@
 @echo off
-
-set RULE_NAME=Apollo
-
-rem Delete the rule
-netsh advfirewall firewall delete rule name=%RULE_NAME%
+setlocal
+for %%I in ("%~dp0\..") do set "ROOT_DIR=%%~fI"
+netsh advfirewall firewall delete rule name="Soltstlan" program="%ROOT_DIR%\soltstlan.exe"

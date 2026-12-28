@@ -1,7 +1,9 @@
 {
-  "name": "sunshine",
-  "version": "0.0.0",
+  "name": "soltstlan",
+  "private": true,
+  "version": "0.1.0-dev",
   "scripts": {
+    "test": "node --test tests/web/releases.test.js",
     "build": "vite build --debug",
     "build-clean": "vite build --debug --emptyOutDir",
     "dev": "vite build --watch",
@@ -10,6 +12,7 @@
   "type": "module",
   "dependencies": {
     "@lizardbyte/shared-web": "2025.922.181114",
+    "semver": "7.7.4",
     "vue": "3.5.22",
     "vue-i18n": "11.1.12"
   },

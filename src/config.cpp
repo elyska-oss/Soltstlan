@@ -42,6 +42,12 @@
 namespace fs = std::filesystem;
 using namespace std::literals;
 
+#ifdef _WIN32
+  #define HOST_FILE_PREFIX "soltstlan"
+#else
+  #define HOST_FILE_PREFIX "sunshine"
+#endif
+
 #define CA_DIR "credentials"
 #define PRIVATE_KEY_FILE CA_DIR "/cakey.pem"
 #define CERTIFICATE_FILE CA_DIR "/cacert.pem"
@@ -545,7 +551,7 @@ namespace config {
     CERTIFICATE_FILE,
 
     platf::get_host_name(),  // sunshine_name,
-    "sunshine_state.json"s,  // file_state
+    HOST_FILE_PREFIX "_state.json"s,  // file_state
     {},  // external_ip
   };
 
@@ -590,11 +596,11 @@ namespace config {
     {},  // Username
     {},  // Password
     {},  // Password Salt
-    platf::appdata().string() + "/sunshine.conf",  // config file
+    platf::appdata().string() + "/" HOST_FILE_PREFIX ".conf",  // config file
     {},  // cmd args
     47989,  // Base port number
     "ipv4",  // Address family
-    platf::appdata().string() + "/sunshine.log",  // log file
+    platf::appdata().string() + "/" HOST_FILE_PREFIX ".log",  // log file
     false,  // notify_pre_releases
     false,  // legacy_ordering
     true,  // system_tray
@@ -1479,7 +1485,7 @@ namespace config {
     // so that service instance will do the work instead.
 
     if (!config_loaded && !shortcut_launch) {
-      BOOST_LOG(fatal) << "To relaunch Apollo successfully, use the shortcut in the Start Menu. Do not run sunshine.exe manually."sv;
+      BOOST_LOG(fatal) << "To relaunch Soltstlan successfully, use the shortcut in the Start Menu. Do not run soltstlan.exe manually."sv;
       std::this_thread::sleep_for(10s);
 #else
     if (!config_loaded) {

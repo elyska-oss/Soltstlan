@@ -8,18 +8,10 @@ By providing the host authority (URI + port), you can easily open each configura
 @endhtmlonly
 }
 
-Sunshine will work with the default settings for most users. In some cases you may want to configure Sunshine further.
-
-The default location for the configuration file is listed below. You can use another location if you
-choose, by passing in the full configuration file path as the first argument when you start Sunshine.
-
-**Example**
-```bash
-sunshine ~/sunshine_config.conf
-```
-
-The default location of the `apps.json` is the same as the configuration file. You can use a custom
-location by modifying the configuration file.
+Use the Soltstlan web UI to edit settings. On Windows, the service reads
+`soltstlan.conf` in the directory below. For a standalone development build
+you can pass a configuration file path as the first argument. The default
+`apps.json`, credentials and state paths remain relative to the host configuration directory.
 
 **Default Config Directory**
 
@@ -28,10 +20,10 @@ location by modifying the configuration file.
 | Docker  | @code{}/config@endcode                          |
 | Linux   | @code{}~/.config/sunshine@endcode               |
 | macOS   | @code{}~/.config/sunshine@endcode               |
-| Windows | @code{}%ProgramFiles%\\Sunshine\\config@endcode |
+| Windows | `%ProgramFiles%\Soltstlan\soltstlan-config` |
 
-Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
-editing the `conf` file in a text editor. Use the examples as reference.
+The Windows directory is relative to the executable. The Unix paths and
+platform-specific options below are retained as upstream reference material.
 
 ## General
 
@@ -41,7 +33,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The locale used for Sunshine's user interface.
+            The locale used for Soltstlan's user interface.
         </td>
     </tr>
     <tr>
@@ -155,7 +147,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            sunshine_name = Sunshine
+            sunshine_name = Soltstlan
             @endcode</td>
     </tr>
 </table>
@@ -238,13 +230,21 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### global_state_cmd
+
+Commands to run on resume and pause. Review each command and the account it runs under before enabling it.
+
+### server_cmd
+
+Named commands clients with the server command permission can request during streaming.
+
 ### notify_pre_releases
 
 <table>
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Whether to be notified of new pre-release versions of Sunshine.
+            Whether to be notified of new pre-release versions of Soltstlan.
         </td>
     </tr>
     <tr>
@@ -283,6 +283,18 @@ editing the `conf` file in a text editor. Use the examples as reference.
             @endcode</td>
     </tr>
 </table>
+
+### hide_tray_controls
+
+Hide the host controls in the system tray. Disabled by default.
+
+### enable_pairing
+
+Accept new pairing requests. Enabled by default. Disabling this leaves existing pairings in place.
+
+### enable_discovery
+
+Advertise the host on the LAN using mDNS. Enabled by default.
 
 ## Input
 
@@ -596,7 +608,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">It may be possible that you cannot send the Windows Key from Moonlight directly. In those cases it may be useful to
-            make Sunshine think the Right Alt key is the Windows key.
+            make Soltstlan think the Right Alt key is the Windows key.
             </td>
     </tr>
     <tr>
@@ -642,7 +654,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            When enabled, Sunshine will pass through high resolution scroll events from Moonlight clients.
+            When enabled, Soltstlan will pass through high resolution scroll events from Moonlight clients.
             <br>
             This can be useful to disable for older applications that scroll too fast with high resolution scroll
             events.
@@ -668,7 +680,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            When enabled, Sunshine will pass through native pen/touch events from Moonlight clients.
+            When enabled, Soltstlan will pass through native pen/touch events from Moonlight clients.
             <br>
             This can be useful to disable for older applications without native pen/touch support.
         </td>
@@ -686,6 +698,14 @@ editing the `conf` file in a text editor. Use the examples as reference.
             @endcode</td>
     </tr>
 </table>
+
+### enable_input_only_mode
+
+Expose the Input Only entry for forwarding input without video or audio. Disabled by default.
+
+### forward_rumble
+
+Forward controller rumble events to clients. Enabled by default.
 
 ### keybindings
 
@@ -753,7 +773,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br>
             **macOS:**
             <br>
-            Sunshine can only access microphones on macOS due to system limitations.
+            Soltstlan can only access microphones on macOS due to system limitations.
             To stream system audio use
             [Soundflower](https://github.com/mattingalls/Soundflower) or
             [BlackHole](https://github.com/ExistentialAudio/BlackHole).
@@ -763,7 +783,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br>
             Enter the following command in command prompt or PowerShell.
             @code{}
-            %ProgramFiles%\Sunshine\tools\audio-info.exe
+            %ProgramFiles%\Soltstlan\tools\audio-info.exe
             @endcode
             If you have multiple audio devices with identical names, use the Device ID instead.
             }
@@ -773,7 +793,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">Sunshine will select the default audio device.</td>
+        <td colspan="2">Soltstlan will select the default audio device.</td>
     </tr>
     <tr>
         <td>Example (Linux)</td>
@@ -801,7 +821,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The audio device that's virtual, like Steam Streaming Speakers. This allows Sunshine to stream audio,
+            The audio device that's virtual, like Steam Streaming Speakers. This allows Soltstlan to stream audio,
             while muting the speakers.
             @tip{See [audio_sink](#audio_sink)!}
             @tip{These are some options for virtual sound devices.
@@ -873,6 +893,14 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### keep_sink_default
+
+Keep the virtual audio device as the default when playback on the host is disabled. Enabled by default.
+
+### auto_capture_sink
+
+Follow the default audio device when it changes. Enabled by default.
+
 ### adapter_name
 
 <table>
@@ -892,7 +920,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             vainfo --display drm --device /dev/dri/renderD129 | \
               grep -E "((VAProfileH264High|VAProfileHEVCMain|VAProfileHEVCMain10).*VAEntrypointEncSlice)|Driver version"
             @endcode
-            To be supported by Sunshine, it needs to have at the very minimum:
+            To be supported by Soltstlan, it needs to have at the very minimum:
             `VAProfileH264High   : VAEntrypointEncSlice`
             <br>
             <br>
@@ -900,7 +928,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br>
             Enter the following command in command prompt or PowerShell.
             @code{}
-            %ProgramFiles%\Sunshine\tools\dxgi-info.exe
+            %ProgramFiles%\Soltstlan\tools\dxgi-info.exe
             @endcode
             For hybrid graphics systems, DXGI reports the outputs are connected to whichever graphics
             adapter that the application is configured to use, so it's not a reliable indicator of how the
@@ -910,7 +938,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">Sunshine will select the default video card.</td>
+        <td colspan="2">Soltstlan will select the default video card.</td>
     </tr>
     <tr>
         <td>Example (Linux)</td>
@@ -938,7 +966,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br>
             **Linux:**
             <br>
-            During Sunshine startup, you should see the list of detected displays:
+            During Soltstlan startup, you should see the list of detected displays:
             @code{}
             Info: Detecting displays
             Info: Detected display: DVI-D-0 (id: 0) connected: false
@@ -952,7 +980,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br>
             **macOS:**
             <br>
-            During Sunshine startup, you should see the list of detected displays:
+            During Soltstlan startup, you should see the list of detected displays:
             @code{}
             Info: Detecting displays
             Info: Detected display: Monitor-0 (id: 3) connected: true
@@ -963,7 +991,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
             <br>
             **Windows:**
             <br>
-            During Sunshine startup, you should see the list of detected displays:
+            During Soltstlan startup, you should see the list of detected displays:
             @code{}
             Info: Currently available display devices:
             [
@@ -1018,7 +1046,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">Sunshine will select the default display.</td>
+        <td colspan="2">Soltstlan will select the default display.</td>
     </tr>
     <tr>
         <td>Example (Linux)</td>
@@ -1261,8 +1289,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            When using virtual display device (VDD) for streaming, it might incorrectly display HDR color. Sunshine can try to mitigate this issue, by turning HDR off and then on again.<br>
-            If the value is set to 0, the workaround is disabled (default). If the value is between 0 and 3000 milliseconds, Sunshine will turn off HDR, wait for the specified amount of time and then turn HDR on again. The recommended delay time is around 500 milliseconds in most cases.<br>
+            When using virtual display device (VDD) for streaming, it might incorrectly display HDR color. Soltstlan can try to mitigate this issue, by turning HDR off and then on again.<br>
+            If the value is set to 0, the workaround is disabled (default). If the value is between 0 and 3000 milliseconds, Soltstlan will turn off HDR, wait for the specified amount of time and then turn HDR on again. The recommended delay time is around 500 milliseconds in most cases.<br>
             DO NOT use this workaround unless you actually have issues with HDR as it directly impacts stream start time!
             @note{This option works independently of [dd_hdr_option](#dd_hdr_option)}
             @note{Applies to Windows only.}
@@ -1416,13 +1444,25 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### fallback_mode
+
+Use this display mode if the client provides none. The default is `1920x1080x60`.
+
+### headless_mode
+
+Request a virtual display for all applications. Requires a working SudoVDA installation. Disabled by default.
+
+### double_refreshrate
+
+Double the virtual display refresh rate while keeping the requested stream frame rate. Disabled by default.
+
 ### max_bitrate
 
 <table>
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The maximum bitrate (in Kbps) that Sunshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.
+            The maximum bitrate (in Kbps) that Soltstlan will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.
         </td>
     </tr>
     <tr>
@@ -1445,7 +1485,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Sunshine tries to save bandwidth when content on screen is static or a low framerate. Because many clients expect a constant stream of video frames, a certain amount of duplicate frames are sent when this happens. This setting controls the lowest effective framerate a stream can reach.
+            Soltstlan tries to save bandwidth when content on screen is static or a low framerate. Because many clients expect a constant stream of video frames, a certain amount of duplicate frames are sent when this happens. This setting controls the lowest effective framerate a stream can reach.
         </td>
     </tr>
     <tr>
@@ -1473,7 +1513,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Sunshine will attempt to open ports for streaming over the internet.
+            Soltstlan will attempt to open ports for streaming over the internet.
         </td>
     </tr>
     <tr>
@@ -1496,7 +1536,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Set the address family that Sunshine will use.
+            Set the address family that Soltstlan will use.
         </td>
     </tr>
     <tr>
@@ -1528,7 +1568,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Set the family of ports used by Sunshine.
+            Set the family of ports used by Soltstlan.
             Changing this value will offset other ports as shown in config UI.
         </td>
     </tr>
@@ -1592,7 +1632,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            If no external IP address is given, Sunshine will attempt to automatically detect external ip-address.
+            If no external IP address is given, Soltstlan will attempt to automatically detect external ip-address.
         </td>
     </tr>
     <tr>
@@ -1742,13 +1782,13 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            sunshine_state.json
+            soltstlan_state.json
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            credentials_file = sunshine_state.json
+            credentials_file = soltstlan_state.json
             @endcode</td>
     </tr>
 </table>
@@ -1759,19 +1799,19 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The path where the Sunshine log is stored.
+            The path where the Soltstlan log is stored.
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            sunshine.log
+            soltstlan.log
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            log_path = sunshine.log
+            log_path = soltstlan.log
             @endcode</td>
     </tr>
 </table>
@@ -1832,19 +1872,19 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The file where current state of Sunshine is stored.
+            The file where current state of Soltstlan is stored.
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            sunshine_state.json
+            soltstlan_state.json
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            file_state = sunshine_state.json
+            file_state = soltstlan_state.json
             @endcode</td>
     </tr>
 </table>
@@ -1929,6 +1969,22 @@ editing the `conf` file in a text editor. Use the examples as reference.
             @endcode</td>
     </tr>
 </table>
+
+### limit_framerate
+
+Limit capture to the requested client frame rate. Enabled by default.
+
+### envvar_compatibility_mode
+
+Use legacy values for scripts that expect an integer `SUNSHINE_CLIENT_FPS`. The `APOLLO_CLIENT_FPS` variable supports fractional rates.
+
+### legacy_ordering
+
+Enable application ordering for legacy clients. Disabled by default.
+
+### ignore_encoder_probe_failure
+
+Continue after an encoder probe failure. Streaming may still fail. Disabled by default.
 
 ### hevc_mode
 
@@ -2026,7 +2082,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Default</td>
         <td colspan="2">Automatic.
-            Sunshine will use the first capture method available in the order of the table above.</td>
+            Soltstlan will use the first capture method available in the order of the table above.</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2049,7 +2105,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
     <tr>
         <td>kms</td>
-        <td>DRM/KMS screen capture from the kernel. This requires that Sunshine has `cap_sys_admin` capability.
+        <td>DRM/KMS screen capture from the kernel. This requires that Soltstlan has `cap_sys_admin` capability.
             @note{Applies to Linux only.}</td>
     </tr>
     <tr>
@@ -2066,7 +2122,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
         <td>wgc</td>
         <td>(beta feature) Use Windows.Graphics.Capture to capture the display.
             @note{Applies to Windows only.}
-            @attention{This capture method is not compatible with the Sunshine service.}</td>
+            @attention{This capture method is not compatible with the Soltstlan service.}</td>
     </tr>
 </table>
 
@@ -2081,7 +2137,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">Sunshine will use the first encoder that is available.</td>
+        <td colspan="2">Soltstlan will use the first encoder that is available.</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2243,7 +2299,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
         <td>Description</td>
         <td colspan="2">
             Single-frame VBV/HRD percentage increase.
-            By default Sunshine uses single-frame VBV/HRD, which means any encoded video frame size is not expected to
+            By default Soltstlan uses single-frame VBV/HRD, which means any encoded video frame size is not expected to
             exceed requested bitrate divided by requested frame rate. Relaxing this restriction can be beneficial and
             act as low-latency variable bitrate, but may also lead to packet loss if the network doesn't have buffer
             headroom to handle bitrate spikes. Maximum accepted value is 400, which corresponds to 5x increased
@@ -2305,7 +2361,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
         <td>Description</td>
         <td colspan="2">
             Adaptive P-State algorithm which NVIDIA drivers employ doesn't work well with low latency streaming,
-            so Sunshine requests high power mode explicitly.
+            so Soltstlan requests high power mode explicitly.
             @note{This option only applies when using NVENC [encoder](#encoder).}
             @warning{Disabling this is not recommended since this can lead to significantly increased encoding latency.}
             @note{Applies to Windows only.}
@@ -2331,9 +2387,9 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Sunshine can't capture fullscreen OpenGL and Vulkan programs at full frame rate unless they present on
-            top of DXGI. With this option enabled Sunshine changes global Vulkan/OpenGL present method to
-            "Prefer layered on DXGI Swapchain". This is system-wide setting that is reverted on Sunshine program exit.
+            Soltstlan can't capture fullscreen OpenGL and Vulkan programs at full frame rate unless they present on
+            top of DXGI. With this option enabled Soltstlan changes global Vulkan/OpenGL present method to
+            "Prefer layered on DXGI Swapchain". This is system-wide setting that is reverted on Soltstlan program exit.
             @note{This option only applies when using NVENC [encoder](#encoder).}
             @note{Applies to Windows only.}
         </td>
@@ -2378,6 +2434,10 @@ editing the `conf` file in a text editor. Use the examples as reference.
             @endcode</td>
     </tr>
 </table>
+
+### nvenc_intra_refresh
+
+Request intra refresh for clients that need it for continuous decoding.
 
 ## Intel QuickSync Encoder
 

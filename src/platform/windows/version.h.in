@@ -1,0 +1,16 @@
+// Generated for windres. Keep numeric version fields separate from the display version.
+#define PROJECT_NAME "@PROJECT_NAME@"
+#define PROJECT_VENDOR "@SUNSHINE_PUBLISHER_NAME@"
+#define PROJECT_VERSION "@PROJECT_VERSION@"
+#define PROJECT_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define PROJECT_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define PROJECT_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define PROJECT_ICON_PATH "@PROJECT_ICON_PATH@"
+
+#ifdef SOLTSTLAN_SERVICE
+  #define PROJECT_DESCRIPTION "Soltstlan Service"
+  #define PROJECT_FILENAME "soltstlansvc.exe"
+#else
+  #define PROJECT_DESCRIPTION PROJECT_NAME
+  #define PROJECT_FILENAME "soltstlan.exe"
+#endif
