@@ -1,0 +1,207 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [master, 'chore/**', 'feat/**', 'fix/**', 'security/**']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional new tag for a draft from master (v0.1.0 or v0.1.0-rc.1). Leave empty for a lifecycle test only.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'elyska-oss/Soltstlan'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    outputs:
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Validate the requested release before building
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        shell: bash
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/master ]] || { echo 'Select master for a release.' >&2; exit 1; }
+          version=$(bash scripts/windows-release-version.sh "$TAG")
+          existing=$(git ls-remote --refs --tags origin "refs/tags/$TAG")
+          [[ -z "$existing" ]] || { echo 'Tag already exists.' >&2; exit 1; }
+          echo "BUILD_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: true
+          cache: false
+
+      - name: Prepare the toolchain and pinned submodules
+        run: |
+          set -euo pipefail
+          bash scripts/windows-deps.sh --noconfirm
+          bash scripts/windows-submodules.sh
+          pacman -Q > msys2-packages.txt
+          node --version
+          cmake --version
+          test "$(gcc -dumpmachine)" = x86_64-w64-mingw32
+      - name: Test security policies with isolated fixtures
+        run: |
+          set -euo pipefail
+          bash tests/windows-release-version.sh
+          for fixture in permissions packets; do
+            g++ -std=c++23 -I. -Ithird-party "tests/security/$fixture.cc" -o "$fixture.exe"
+            "./$fixture.exe"
+          done
+      - name: Test PowerShell policies with simulated resources
+        shell: pwsh
+        run: |
+          ./tests/security/firewall.ps1
+          ./tests/security/sudovda.ps1
+          ./tests/security/virtual-display-policy.ps1
+      - name: Configure Release with GoogleTest
+        env:
+          COMMIT: ${{ github.sha }}
+        run: cmake -S . -B cmake-build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DSOLTSTLAN_ENABLE_VIGEM=OFF -DSOLTSTLAN_VDA_PACKAGE=
+      - name: Build and test the Web UI
+        run: |
+          set -euo pipefail
+          cmake --build cmake-build-windows --target web-ui
+          npm test
+          node --test tests/stream/*.test.mjs
+          test -s cmake-build-windows/assets/web/index.html
+      - name: Check management settings and consent in the installed Edge browser
+        env:
+          SOLTSTLAN_TEST_WEB_DIR: cmake-build-windows/assets/web
+        run: npm run test:security-ui
+      - name: Compile host, service, tools and tests
+        run: cmake --build cmake-build-windows --parallel 2 --target sunshine sunshinesvc dxgi-info audio-info soltstlan-vda test_sunshine
+      - name: Stage the runtime without running the installer
+        run: |
+          set -euo pipefail
+          cmake --install cmake-build-windows --prefix cmake-build-windows/stage
+          cd cmake-build-windows/stage
+          test -s zlib1.dll
+          test -s assets/web/images/soltstlan.ico
+          test -s assets/web/images/soltstlan.svg
+          test -s assets/web/index.html
+          test -s scripts/install-service.bat
+          test ! -f scripts/install-gamepad.ps1
+          test ! -f scripts/vigembus_installer.exe
+          test ! -d drivers/sudovda
+          test ! -d virtual-display
+          test ! -f tools/soltstlan-vda.exe
+          test ! -f scripts/migrate-config.bat
+      - name: Check binary metadata
+        shell: pwsh
+        run: |
+          foreach ($file in @('soltstlan.exe', 'tools/soltstlansvc.exe')) {
+            $info = (Get-Item "cmake-build-windows/stage/$file").VersionInfo
+            if ($info.ProductName -ne 'Soltstlan' -or $info.OriginalFilename -ne (Split-Path $file -Leaf)) {
+              throw "Unexpected Windows version resource for $file"
+            }
+            if ($env:BUILD_VERSION -and $info.ProductVersion -cne $env:BUILD_VERSION) {
+              throw "Unexpected release version for $file"
+            }
+          }
+      - name: Build NSIS package
+        run: |
+          set -euo pipefail
+          cd cmake-build-windows
+          cpack -G NSIS --config CPackConfig.cmake
+      - name: Generate CycloneDX build inventory and checksums
+        run: |
+          set -euo pipefail
+          npm sbom --package-lock-only --sbom-format cyclonedx | \
+            node scripts/windows-sbom.mjs cmake-build-windows/stage msys2-packages.txt \
+            cmake-build-windows/cpack_artifacts
+          cd cmake-build-windows/cpack_artifacts
+          sha256sum --check --strict SHA256SUMS
+      - name: Run unit and integration tests
+        run: ctest --test-dir cmake-build-windows -LE hardware --no-tests=error --output-on-failure
+      - name: Exercise installation, upgrade and removal on the disposable hosted runner
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: ./tests/security/windows-lifecycle.ps1 -DisposableRunner -PackageDirectory cmake-build-windows/cpack_artifacts
+      - name: Save the tested installer and its public records
+        if: github.event_name == 'workflow_dispatch'
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Soltstlan-Windows-x64-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            cmake-build-windows/cpack_artifacts/Soltstlan-*-Windows-x64.exe
+            cmake-build-windows/cpack_artifacts/SHA256SUMS
+            cmake-build-windows/cpack_artifacts/Soltstlan.cdx.json
+
+  draft:
+    needs: windows
+    if: >-
+      github.repository == 'elyska-oss/Soltstlan' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' && inputs.release_tag != '' &&
+      needs.windows.outputs.artifact_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: draft-${{ inputs.release_tag }}
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact_id }}
+          merge-multiple: true
+          path: release
+      - name: Verify the installer, inventory and source revision
+        working-directory: release
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          installer="Soltstlan-$version-Windows-x64.exe"
+          sha256sum --binary "$installer" Soltstlan.cdx.json | diff -u SHA256SUMS -
+          jq -e --arg version "$version" --arg sha "$GITHUB_SHA" --arg hash "$(sha256sum "$installer" | cut -d' ' -f1)" '
+            .metadata.component as $app |
+            $app.name == "Soltstlan" and $app.version == $version and
+            $app.properties == [{"name":"soltstlan:source:commit", "value":$sha}] and
+            $app.hashes == [{"alg":"SHA-256", "content":$hash}] and
+            all(.components[]; (.name | test("SoltstlanVDA|virtual-display/|vigembus"; "i") | not))
+          ' Soltstlan.cdx.json
+      - name: Create a draft for maintainer review
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          existing=$(git ls-remote --refs --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG")
+          [[ -z "$existing" ]] || { echo 'Tag already exists.' >&2; exit 1; }
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$releases"; then
+            echo 'Release or draft already exists.' >&2
+            exit 1
+          fi
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft "${flags[@]}" --title "Soltstlan $TAG" \
+            --notes "Unsigned Windows x64 installer built from $GITHUB_SHA. Includes SHA-256 checksums and a CycloneDX SBOM. No virtual display or gamepad driver is bundled." \
+            "Soltstlan-${TAG#v}-Windows-x64.exe" SHA256SUMS Soltstlan.cdx.json
