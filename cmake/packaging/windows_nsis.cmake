@@ -26,10 +26,27 @@ endif()
 # Native makensis fails to resolve absolute !include paths with forward slashes.
 set(nsis_hook "${CMAKE_CURRENT_LIST_DIR}/soltstlan.nsh")
 cmake_path(NATIVE_PATH nsis_hook nsis_hook_native)
+if(SOLTSTLAN_ENABLE_VIGEM)
+    set(vigem_define "!define SOLTSTLAN_ENABLE_VIGEM 1")
+endif()
+if(SOLTSTLAN_VDA_PACKAGE)
+    set(vda_define "!define SOLTSTLAN_PRIVATE_DISPLAY 1")
+endif()
 string(REPLACE "${component_marker}"
-        "!include \"${nsis_hook_native}\"
+        "${vda_define}
+${vigem_define}
+!include \"${nsis_hook_native}\"
 ${component_marker}"
         nsis_contents "${nsis_contents}")
+# Let the actual service mode and an explicit installer option override stale
+# component metadata before showing the page or extracting any files.
+set(init_marker [=[!insertmacro SectionList "InitSection"]=])
+string(FIND "${nsis_contents}" "${init_marker}" init_index)
+if(init_index EQUAL -1)
+    message(FATAL_ERROR "Review the NSIS startup selection hook for this CPack version")
+endif()
+string(REPLACE "${init_marker}" "${init_marker}
+  !insertmacro SoltstlanInitAutostart" nsis_contents "${nsis_contents}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nsis/NSIS.template.in" "${nsis_contents}")
 set(CPACK_MODULE_PATH "${CMAKE_CURRENT_BINARY_DIR}/nsis;${CMAKE_MODULE_PATH}")
 

@@ -28,3 +28,10 @@ target_link_libraries(sunshinesvc
         wtsapi32
         ${PLATFORM_LIBRARIES})
 target_compile_options(sunshinesvc PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
+
+add_executable(soltstlan-vda virtual_display.cpp)
+set_target_properties(soltstlan-vda PROPERTIES CXX_STANDARD 23)
+target_compile_options(soltstlan-vda PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
+target_compile_definitions(soltstlan-vda PRIVATE UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+target_link_options(soltstlan-vda PRIVATE $<$<CXX_COMPILER_ID:GNU>:-municode>)
+target_link_libraries(soltstlan-vda PRIVATE advapi32 bcrypt cfgmgr32 setupapi)

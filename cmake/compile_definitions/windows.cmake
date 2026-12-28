@@ -30,8 +30,14 @@ file(GLOB NVPREFS_FILES CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.h")
 
-# vigem
-include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include")
+option(SOLTSTLAN_ENABLE_VIGEM "Build legacy Windows gamepad emulation and package the optional ViGEmBus installer" OFF)
+if(SOLTSTLAN_ENABLE_VIGEM)
+    if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/src/ViGEmClient.cpp")
+        message(FATAL_ERROR "Run bash scripts/windows-submodules.sh --with-vigem before enabling ViGEm")
+    endif()
+    add_compile_definitions(SOLTSTLAN_ENABLE_VIGEM=1)
+    include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include")
+endif()
 
 if(NOT DEFINED PROJECT_ICON_PATH)
     set(PROJECT_ICON_PATH "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/soltstlan.ico")
@@ -47,6 +53,8 @@ target_compile_definitions(service_rc_object PRIVATE SOLTSTLAN_SERVICE)
 target_sources(sunshinesvc PRIVATE $<TARGET_OBJECTS:service_rc_object>)
 
 set(PLATFORM_TARGET_FILES
+        "${CMAKE_SOURCE_DIR}/src/physical_display.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/physical_outputs.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/publish.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
@@ -63,12 +71,16 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utils.cpp"
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda-ioctl.h"
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/src/ViGEmClient.cpp"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Client.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Common.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Util.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/km/BusShared.h"
         ${NVPREFS_FILES})
+
+if(SOLTSTLAN_ENABLE_VIGEM)
+    list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/src/ViGEmClient.cpp"
+            "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Client.h"
+            "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Common.h"
+            "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Util.h"
+            "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/km/BusShared.h")
+endif()
 
 set(OPENSSL_LIBRARIES
         libssl.a

@@ -15,7 +15,14 @@ function Assert-FileHash($Record, [string]$Path) {
 }
 Assert-FileHash $bom.metadata.component $Installer
 # Only read known installation paths. The opt-in gamepad component may be absent.
-foreach ($name in 'soltstlan.exe','tools/soltstlansvc.exe','tools/audio-info.exe','tools/dxgi-info.exe','zlib1.dll') {
+$paths = 'soltstlan.exe','tools/soltstlansvc.exe','tools/audio-info.exe','tools/dxgi-info.exe','zlib1.dll'
+if ((Split-Path -Leaf $Installer) -like '*-vda-test-Windows-x64.exe') {
+    $paths += 'tools/soltstlan-vda.exe','virtual-display/manage.ps1','virtual-display/package.sha256',
+        'virtual-display/driver/SoltstlanVDA.dll','virtual-display/driver/SoltstlanVDA.inf',
+        'virtual-display/driver/soltstlanvda.cat','virtual-display/driver/SoltstlanVDA-test.cer',
+        'virtual-display/notices/MS-PL.txt','virtual-display/notices/SudoMaker-README.md'
+}
+foreach ($name in $paths) {
     $files = @($bom.components | Where-Object { $_.type -eq 'file' -and $_.name -ceq $name })
     if ($files.Count -ne 1) { throw "Expected one packaged file record for $name" }
     Assert-FileHash $files[0] (Join-Path $Root $name)

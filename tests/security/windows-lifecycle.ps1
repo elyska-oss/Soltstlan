@@ -31,6 +31,12 @@ if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $packages = @(Get-ChildItem -LiteralPath $PackageDirectory -Filter 'Soltstlan-*-Windows-x64.exe')
 if ($packages.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
 $root = Join-Path $env:ProgramW6432 'Soltstlan'
+if ($DisposableVm) {
+    # Uninstallation deliberately preserves the original host's configuration.
+    # Never reuse it across VM test runs, even if SCM registration is gone.
+    $root = Join-Path $env:ProgramW6432 "Soltstlan Test $([guid]::NewGuid().ToString('N'))"
+    Write-Host "Disposable test directory $root"
+}
 $exe = Join-Path $root 'soltstlan.exe'
 $config = Join-Path $root 'soltstlan-config\soltstlan.conf'
 $scopes = Join-Path $root 'soltstlan-config\firewall-subnets.txt'
@@ -81,8 +87,10 @@ function Get-SharedState {
         Get-ProtectedFirewallState
         Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\TrustedPublisher |
             ForEach-Object { "$($_.PSParentPath) $($_.Thumbprint)" }
-        Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceName -Match 'SudoVDA|SudoMaker' |
+        Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceName -Match 'SudoVDA|SudoMaker|ViGEm|Nefarius' |
             ForEach-Object { "$($_.DeviceID) $($_.InfName) $($_.DriverVersion)" }
+        Get-CimInstance Win32_SystemDriver -Filter "Name='ViGEmBus'" |
+            ForEach-Object { "$($_.Name) $($_.PathName) $($_.StartMode)" }
         Get-CimInstance Win32_Service | Where-Object Name -Match 'Apollo|Sunshine' |
             ForEach-Object { "$($_.Name) $($_.PathName) $($_.StartMode)" }
     ) | Sort-Object
@@ -130,31 +138,43 @@ function Assert-Installed([int]$Port, [string]$Mode = 'Manual', [string]$Scope =
 }
 
 function Invoke-Installer([string]$File, [string]$Arguments) {
+    if ($DisposableVm -and $File -eq $packages[0].FullName) {
+        $Arguments += " /D=$root"
+    }
     $result = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
     if ($result.ExitCode) { throw "Installer failed with $($result.ExitCode)" }
 }
 
+function Get-ReadyHost {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        $app = Get-Process -Name soltstlan -ErrorAction SilentlyContinue | Where-Object Path -EQ $exe
+        if ($app) {
+            $listener = @(Get-NetTCPConnection -State Listen -OwningProcess $app.Id -LocalPort 47990 -ErrorAction SilentlyContinue)
+            if ($listener.Count) { break }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (!$app -or $listener.Count -ne 1 -or $listener[0].LocalAddress -ne '127.0.0.1') {
+        throw 'Expected a running host with a loopback-only management listener'
+    }
+    return $app
+}
+
 function Assert-ServiceStop {
     # A stopped wrapper alone can mask a forced termination of its host.
-    Set-Content -LiteralPath $config -Encoding ascii -Value 'system_tray = disabled','enable_discovery = disabled','install_steam_audio_drivers = disabled'
-    Set-Content -LiteralPath $scopes -Encoding ascii -Value '192.0.2.18/32'
-    & "$root\scripts\add-firewall-rule.bat"
-    if ($LASTEXITCODE) { throw 'Cannot restrict the running fixture' }
-    Assert-Installed 47989 Manual '192.0.2.18'
     try {
         Start-Service -Name $service
-        $deadline = [DateTime]::UtcNow.AddSeconds(60)
-        do {
-            $app = Get-Process -Name soltstlan -ErrorAction SilentlyContinue | Where-Object Path -EQ $exe
-            if ($app) {
-                $listener = @(Get-NetTCPConnection -State Listen -OwningProcess $app.Id -LocalPort 47990 -ErrorAction SilentlyContinue)
-                if ($listener.Count) { break }
-            }
-            Start-Sleep -Milliseconds 500
-        } while ([DateTime]::UtcNow -lt $deadline)
-        if (!$app -or $listener.Count -ne 1 -or $listener[0].LocalAddress -ne '127.0.0.1') {
-            throw 'Expected a running host with a loopback-only management listener'
+        $app = Get-ReadyHost
+        # A manual service running at upgrade time must come back, still manual.
+        $null = $app.Handle
+        Invoke-Installer $packages[0].FullName '/S'
+        if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) {
+            throw 'Upgrade did not stop the previous host cleanly'
         }
+        $app.Dispose()
+        $app = Get-ReadyHost
+        Assert-Installed 47989 Manual '192.0.2.18'
         # Retain a handle across Stop-Service so the exit code remains available.
         $null = $app.Handle
         Stop-Service -Name $service
@@ -173,26 +193,50 @@ $null = New-NetFirewallRule -PolicyStore PersistentStore -Name $sentinel -Displa
     -Enabled False -Action Block -Profile Private -Protocol TCP -LocalPort 41234 -RemoteAddress '192.0.2.18'
 try {
     $before = @(Get-SharedState)
-    Invoke-Installer $packages[0].FullName '/S'
-    Assert-Installed 47989
+    $initialScope = 'LocalSubnet'
+    if ($CheckServiceStop) {
+        # Limit the fixture before a fresh install starts the service.
+        $initialScope = '192.0.2.18'
+        $null = New-Item -ItemType Directory -Path "$root\soltstlan-config"
+        Set-Content -LiteralPath $config -Encoding ascii -Value 'system_tray = disabled','enable_discovery = disabled','install_steam_audio_drivers = disabled'
+        Set-Content -LiteralPath $scopes -Encoding ascii -Value "$initialScope/32"
+        Invoke-Installer $packages[0].FullName '/S'
+        Assert-Installed 47989 Auto $initialScope
+        if ((Get-Service $service).Status -ne 'Running') { throw 'Fresh install did not start the service' }
+        $started = Get-ReadyHost
+        $started.Dispose()
+        Stop-Service -Name $service
+        # A stopped automatic service stays stopped on a plain upgrade.
+        Invoke-Installer $packages[0].FullName '/S'
+        Assert-Installed 47989 Auto $initialScope
+        if ((Get-Service $service).Status -ne 'Stopped') { throw 'Upgrade restarted a stopped service' }
+    }
+    # The unattended CI path must never start a streaming host.
+    Invoke-Installer $packages[0].FullName '/S /AUTOSTART=0'
+    Assert-Installed 47989 Manual $initialScope
+    if ((Get-Service $service).Status -ne 'Stopped') { throw 'Startup opt-out was ignored' }
+    if ((Test-Path -LiteralPath "$root\scripts\install-gamepad.ps1") -or
+        (Test-Path -LiteralPath "$root\scripts\vigembus_installer.exe")) {
+        throw 'Unexpected gamepad component in the default installation'
+    }
     Assert-SharedState 'initial installation' $before
     & "$root\scripts\install-service.bat"
     if ($LASTEXITCODE) { throw 'SCM upgrade failed' }
-    Assert-Installed 47989
+    Assert-Installed 47989 Manual $initialScope
     Assert-SharedState 'service re-registration' $before
     if ($CheckServiceStop) {
         Assert-ServiceStop
         Assert-SharedState 'service stop' $before
     }
     Set-Content -LiteralPath $config -Encoding ascii -Value 'port = 50000','lan_encryption_mode = 1','origin_web_ui_allowed = lan'
-    Set-Content -LiteralPath $scopes -Encoding ascii -Value '10.23.0.42/32'
+    Set-Content -LiteralPath $scopes -Encoding ascii -Value '192.0.2.19/32'
     $hash = (Get-FileHash $config).Hash
     $scopeHash = (Get-FileHash $scopes).Hash
     Set-Service -Name $service -StartupType Disabled
     # Stand in for the old bootstrap deletion script without touching other rules.
     Set-Content -LiteralPath "$root\scripts\delete-firewall-rule.bat" -Encoding ascii -Value "@echo legacy > `"$legacyMarker`""
     Invoke-Installer $packages[0].FullName '/S'
-    Assert-Installed 50000 Disabled '10.23.0.42'
+    Assert-Installed 50000 Disabled '192.0.2.19'
     Assert-SharedState 'upgrade' $before
     if ((Test-Path -LiteralPath $legacyMarker) -or
         (Get-FileHash $config).Hash -ne $hash -or (Get-FileHash $scopes).Hash -ne $scopeHash) {

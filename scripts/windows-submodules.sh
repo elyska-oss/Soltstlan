@@ -6,8 +6,14 @@ modules=(
   third-party/build-deps third-party/googletest third-party/libdisplaydevice
   third-party/moonlight-common-c third-party/nanors third-party/nv-codec-headers
   third-party/nvapi-open-source-sdk third-party/Simple-Web-Server
-  third-party/tray third-party/ViGEmClient
+  third-party/tray
 )
+if [[ $# -eq 1 && $1 == --with-vigem ]]; then
+  modules+=(third-party/ViGEmClient)
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: bash scripts/windows-submodules.sh [--with-vigem]" >&2
+  exit 2
+fi
 git submodule update --init --recursive --jobs 4 -- "${modules[@]}"
 status=$(git submodule status --recursive -- "${modules[@]}")
 printf '%s\n' "$status"

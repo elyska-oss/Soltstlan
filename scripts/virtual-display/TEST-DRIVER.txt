@@ -1,0 +1,20 @@
+Soltstlan Virtual Display (Test Only) 0.1.0.2
+
+For private Windows 11 x64 build 22621 or newer. This driver has no public
+publisher verification. Approving setup trusts this certificate for code
+signing on the whole computer in LocalMachine Root and TrustedPublisher.
+
+SHA-256 of the public DER certificate
+7540e713c10dd84d0fa8b5bdc89d237245e8f22bb0e7ad4f42ffc2b75ec58fc8
+
+To use virtual desktops by default, approve the separate setup prompt for
+a new configuration or enable Headless Mode in an existing configuration.
+If you chose manual startup, start Soltstlan from the Start menu. Set up
+the web account on this PC and pair a client. Launch Desktop and quit the
+app on the client to release its screen. Disconnecting can keep an app
+available for resume.
+
+Run setup again with the virtual desktop option to repair the adapter.
+To remove the managed device and certificates, select removal when
+uninstalling. Existing third-party devices and trust are never adopted.
+The presence of this notice alone does not indicate approval or installation.

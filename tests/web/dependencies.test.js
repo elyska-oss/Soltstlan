@@ -65,6 +65,13 @@ test('Windows release records cover staged binaries, build inputs and exactly on
   git('-C', mod, 'commit', '-qm', 'fixture', '--allow-empty');
   const pin = git('-C', mod, 'rev-parse', 'HEAD');
   write('.gitmodules', `[submodule "deps"]\n path = ${mod}\n url = https://example.invalid/deps\n`);
+  const gamepadModule = 'third-party/ViGEmClient';
+  git('init', '-q', gamepadModule);
+  git('-C', gamepadModule, 'commit', '-qm', 'gamepad fixture', '--allow-empty');
+  const gamepadPin = git('-C', gamepadModule, 'rev-parse', 'HEAD');
+  write('.gitmodules', readFileSync(join(cwd, '.gitmodules'), 'utf8') +
+    `[submodule "gamepad"]\n path = ${gamepadModule}\n url = https://example.invalid/gamepad\n`);
+  git('update-index', '--add', '--cacheinfo', `160000,${gamepadPin},${gamepadModule}`);
   git('add', '.gitmodules');
   git('update-index', '--add', '--cacheinfo', `160000,${pin},${mod}`);
   git('commit', '-qm', 'fixture');
@@ -108,6 +115,7 @@ test('Windows release records cover staged binaries, build inputs and exactly on
   const components = new Map(bom.components.map(c => [c['bom-ref'], c]));
   assert.equal(components.size, bom.components.length);
   assert.equal(components.get('git:' + mod).version, pin);
+  assert.equal(components.get('git:' + gamepadModule).version, gamepadPin);
   assert.equal(components.get('msys2:mingw-w64-ucrt-x86_64-gcc').version, '14.1-1');
   assert.equal(components.get('archive:' + archive).hashes[0].content, digest('codec'));
   for (const file of files) {
@@ -129,6 +137,51 @@ test('Windows release records cover staged binaries, build inputs and exactly on
   write(join(stage, driver), 'modified');
   assert.match(run().stderr, /ViGEmBus digest mismatch/);
   write(join(stage, driver), driver);
+  // An initialized but unused ViGEm checkout is not a standard build input.
+  rmSync(join(cwd, stage, driver));
+  assert.match(run().stderr, /gamepad components differ/);
+  rmSync(join(cwd, payload, 'gamepad'), { recursive: true });
+  const standard = run();
+  assert.equal(standard.status, 0, standard.stderr);
+  assert.doesNotMatch(read('Soltstlan.cdx.json'), /ViGEm/i);
+  write(join(stage, driver), driver);
+  write(join(payload, 'gamepad', driver), driver);
+  // A private installer must account for every driver byte, including the
+  // catalog signature and notices, in both the staging and NSIS trees.
+  const privateOutput = 'private-output';
+  const privateName = 'Soltstlan-0.1.0-dev-vda-test-Windows-x64.exe';
+  const privateNsis = join(privateOutput, '_CPack_Packages', 'win64', 'NSIS');
+  const privatePayload = join(privateNsis, privateName.slice(0, -4));
+  write(join(privateOutput, privateName), 'private installer');
+  write(join(privateNsis, privateName), 'private installer');
+  files.forEach((file, i) => write(join(privatePayload, groups[i], file), packed(file)));
+  const kit = readFileSync('scripts/virtual-display/package.sha256', 'utf8').trim().split('\n')
+    .map(line => line.split('  ')[1]);
+  const inputs = new Map(kit.map(file => ['virtual-display/' + file, file]));
+  inputs.set('virtual-display/package.sha256', kit.map(file => digest(file) + '  ' + file).join('\n'));
+  inputs.set('virtual-display/manage.ps1', 'test manager');
+  inputs.set('virtual-display/TEST-DRIVER.txt', 'notice');
+  for (const [name, contents] of inputs) {
+    if (!name.split('/')[2]) write(join('scripts', name), contents);
+    write(join(stage, name), contents);
+    write(join(privatePayload, name.endsWith('TEST-DRIVER.txt') ? 'virtualdisplay' : 'application', name), contents);
+  }
+  const helper = 'tools/soltstlan-vda.exe';
+  write(join(stage, helper), 'native helper');
+  write(join(privatePayload, 'application', helper), 'stripped helper');
+  assert.match(run().stderr, /Unexpected test driver in release/);
+  const privateRun = () => spawnSync(process.execPath,
+    [resolve('scripts/windows-sbom.mjs'), stage, 'msys2-packages.txt', privateOutput],
+    { cwd, env: { ...env, SOLTSTLAN_SOURCE_OVERLAY_SHA256: digest('overlay') }, input, encoding: 'utf8' });
+  const checked = privateRun();
+  assert.equal(checked.status, 0, checked.stderr);
+  const privateBom = JSON.parse(readFileSync(join(cwd, privateOutput, 'Soltstlan.cdx.json')));
+  assert.equal(privateBom.metadata.component.properties[1].value, digest('overlay'));
+  for (const [name, content] of [...inputs, [helper, 'stripped helper']]) {
+    assert.equal(privateBom.components.find(c => c['bom-ref'] === 'nsis:' + name).hashes[0].content, digest(content));
+  }
+  write(join(privatePayload, 'application/virtual-display/driver/soltstlanvda.cat'), 'changed');
+  assert.match(privateRun().stderr, /Private display package mismatch/);
   write(join(output, installer), '');
   assert.match(run().stderr, /Empty build input/);
   write(join(output, 'Soltstlan-0.2.0-Windows-x64.exe'), 'second build');

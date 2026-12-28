@@ -3,3 +3,8 @@ Dockerfile text eol=lf
 *.dockerfile text eol=lf
 *flatpak-lint-*.json text eol=lf
 *.sh text eol=lf
+scripts/virtual-display/package.sha256 text eol=lf
+# These fixtures and manifests are parsed or hashed byte for byte in Windows CI.
+scripts/windows-libraries.sha256 text eol=lf
+docs/configuration.md text eol=lf
+src_assets/windows/drivers/sudovda/SudoVDA.inf -text

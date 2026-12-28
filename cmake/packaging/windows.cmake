@@ -4,21 +4,6 @@ install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 # Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
 install(FILES "${ZLIB_RUNTIME}" DESTINATION "." COMPONENT application)
 
-# ViGEmBus installer
-set(VIGEMBUS_INSTALLER "${CMAKE_BINARY_DIR}/vigembus_installer.exe")
-file(DOWNLOAD
-        "https://github.com/nefarius/ViGEmBus/releases/download/v1.21.442.0/ViGEmBus_1.21.442_x64_x86_arm64.exe"
-        ${VIGEMBUS_INSTALLER}
-        TLS_VERIFY ON
-        SHOW_PROGRESS
-        EXPECTED_HASH SHA256=155c50f1eec07bdc28d2f61a3e3c2c6c132fee7328412de224695f89143316bc
-        TIMEOUT 60
-)
-install(FILES ${VIGEMBUS_INSTALLER}
-        DESTINATION "scripts"
-        RENAME "vigembus_installer.exe"
-        COMPONENT gamepad)
-
 # Adding tools
 install(TARGETS dxgi-info RUNTIME DESTINATION "tools" COMPONENT dxgi)
 install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
@@ -26,6 +11,10 @@ install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
 # Mandatory tools
 install(TARGETS sunshinesvc RUNTIME DESTINATION "tools" COMPONENT application)
 
+set(SOLTSTLAN_VDA_PACKAGE "" CACHE PATH "Unpacked, pinned private Windows 11 x64 display kit")
+if(SOLTSTLAN_VDA_PACKAGE)
+    include("${CMAKE_CURRENT_LIST_DIR}/virtual_display.cmake")
+else()
 # Never install the inherited self-issued certificate or partial driver payload.
 # This optional component is inventory-only until a production release is approved.
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/drivers/sudovda/manage-sudovda.ps1"
@@ -35,6 +24,7 @@ set(CPACK_COMPONENT_SUDOVDA_DISPLAY_NAME "Virtual display (SudoVDA inventory)")
 set(CPACK_COMPONENT_SUDOVDA_DESCRIPTION "Inspect existing drivers and trust. No approved driver is bundled.")
 set(CPACK_COMPONENT_SUDOVDA_GROUP "Scripts")
 set(CPACK_COMPONENT_SUDOVDA_DISABLED true)
+endif()
 
 install(FILES "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/NOTICE"
         DESTINATION "." COMPONENT application)
@@ -59,9 +49,6 @@ install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/firewall.ps1"
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/add-firewall-rule.bat"
         DESTINATION "scripts"
         COMPONENT firewall)
-install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/gamepad/"
-        DESTINATION "scripts"
-        COMPONENT gamepad)
 
 # Windows assets
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/assets/"
@@ -80,7 +67,7 @@ execute_process(COMMAND cmd.exe /c mklink /J "${shaders_in_build_dest_native}" "
 
 set(CPACK_PACKAGE_ICON "${PROJECT_ICON_PATH}")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
-    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${PROJECT_VERSION}-Windows-x64")
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${PROJECT_VERSION}${vda_suffix}-Windows-x64")
 else()
     set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${PROJECT_VERSION}-Windows-${CMAKE_SYSTEM_PROCESSOR}")
 endif()
@@ -100,9 +87,9 @@ set(CPACK_COMPONENT_APPLICATION_DEPENDS assets)
 
 # service auto-start script
 set(CPACK_COMPONENT_AUTOSTART_DISPLAY_NAME "Launch on Startup")
-set(CPACK_COMPONENT_AUTOSTART_DESCRIPTION "If enabled, launches Soltstlan automatically on system startup.")
+set(CPACK_COMPONENT_AUTOSTART_DESCRIPTION "Start Soltstlan Service at boot and run the host in the active Windows session.")
 set(CPACK_COMPONENT_AUTOSTART_GROUP "Core")
-set(CPACK_COMPONENT_AUTOSTART_DISABLED true)
+set(CPACK_COMPONENT_AUTOSTART_DISABLED false)
 
 # assets
 set(CPACK_COMPONENT_ASSETS_DISPLAY_NAME "Required Assets")
@@ -125,11 +112,29 @@ set(CPACK_COMPONENT_FIREWALL_DISPLAY_NAME "Add Firewall Exclusions")
 set(CPACK_COMPONENT_FIREWALL_DESCRIPTION "Allow Soltstlan on private local subnets.")
 set(CPACK_COMPONENT_FIREWALL_GROUP "Scripts")
 
-# gamepad scripts
-set(CPACK_COMPONENT_GAMEPAD_DISPLAY_NAME "Virtual Gamepad")
-set(CPACK_COMPONENT_GAMEPAD_DESCRIPTION "Install the shared ViGEmBus driver if needed.")
-set(CPACK_COMPONENT_GAMEPAD_GROUP "Scripts")
-set(CPACK_COMPONENT_GAMEPAD_DISABLED true)
+if(SOLTSTLAN_ENABLE_VIGEM)
+    # ViGEmBus installer
+    set(VIGEMBUS_INSTALLER "${CMAKE_BINARY_DIR}/vigembus_installer.exe")
+    file(DOWNLOAD
+            "https://github.com/nefarius/ViGEmBus/releases/download/v1.21.442.0/ViGEmBus_1.21.442_x64_x86_arm64.exe"
+            ${VIGEMBUS_INSTALLER}
+            TLS_VERIFY ON
+            SHOW_PROGRESS
+            EXPECTED_HASH SHA256=155c50f1eec07bdc28d2f61a3e3c2c6c132fee7328412de224695f89143316bc
+            TIMEOUT 60
+    )
+    install(FILES ${VIGEMBUS_INSTALLER}
+            DESTINATION "scripts"
+            RENAME "vigembus_installer.exe"
+            COMPONENT gamepad)
+    install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/gamepad/"
+            DESTINATION "scripts"
+            COMPONENT gamepad)
+    set(CPACK_COMPONENT_GAMEPAD_DISPLAY_NAME "Virtual Gamepad")
+    set(CPACK_COMPONENT_GAMEPAD_DESCRIPTION "Install the shared ViGEmBus driver if needed.")
+    set(CPACK_COMPONENT_GAMEPAD_GROUP "Scripts")
+    set(CPACK_COMPONENT_GAMEPAD_DISABLED true)
+endif()
 
 # include specific packaging
 include(${CMAKE_MODULE_PATH}/packaging/windows_nsis.cmake)
