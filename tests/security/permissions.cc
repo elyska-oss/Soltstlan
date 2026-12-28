@@ -60,6 +60,15 @@ int main() {
   static_assert(static_cast<uint32_t>(PERM::_default) == 0x03000000);
   static_assert(static_cast<uint32_t>(PERM::_all) == 0x071F1F00);
   static_assert(static_cast<uint32_t>(PERM::_full_access) == 0x04131F00);
+  constexpr auto without_controller = static_cast<PERM>(0x04131E00);
+  static_assert(!crypto::grant_confirmed(without_controller, PERM::_full_access, false));
+#if defined(_WIN32) && !defined(SOLTSTLAN_ENABLE_VIGEM)
+  static_assert(!crypto::grant_confirmed(PERM::_default, without_controller, false));
+  static_assert(crypto::grant_confirmed(PERM::_default, without_controller, true));
+  static_assert(crypto::grant_confirmed(PERM::_all, without_controller, false));
+#else
+  static_assert(crypto::grant_confirmed(PERM::_default, without_controller, false));
+#endif
   assert(!crypto::grant_confirmed(PERM::_default, PERM::_full_access, false));
   assert(!crypto::grant_confirmed(PERM::_default, PERM::_all, false));
   assert(crypto::grant_confirmed(PERM::_default, PERM::_all, true));

@@ -12,7 +12,9 @@
 #include <thread>
 
 // lib includes
-#include <ViGEm/Client.h>
+#ifdef SOLTSTLAN_ENABLE_VIGEM
+  #include <ViGEm/Client.h>
+#endif
 
 // local includes
 #include "keylayout.h"
@@ -41,6 +43,7 @@ namespace platf {
     65535
   };
 
+#ifdef SOLTSTLAN_ENABLE_VIGEM
   using client_t = util::safe_ptr<_VIGEM_CLIENT_T, vigem_free>;
   using target_t = util::safe_ptr<_VIGEM_TARGET_T, vigem_target_free>;
 
@@ -440,12 +443,16 @@ namespace platf {
     task_pool.push(&vigem_t::set_rgb_led, (vigem_t *) userdata, target, led_color.Red, led_color.Green, led_color.Blue);
   }
 
+#endif
+
   struct input_raw_t {
+#ifdef SOLTSTLAN_ENABLE_VIGEM
     ~input_raw_t() {
       delete vigem;
     }
 
     vigem_t *vigem;
+#endif
 
     decltype(CreateSyntheticPointerDevice) *fnCreateSyntheticPointerDevice;
     decltype(InjectSyntheticPointerInput) *fnInjectSyntheticPointerInput;
@@ -456,11 +463,13 @@ namespace platf {
     input_t result {new input_raw_t {}};
     auto &raw = *(input_raw_t *) result.get();
 
+#ifdef SOLTSTLAN_ENABLE_VIGEM
     raw.vigem = new vigem_t {};
     if (raw.vigem->init()) {
       delete raw.vigem;
       raw.vigem = nullptr;
     }
+#endif
 
     // Get pointers to virtual touch/pen input functions (Win10 1809+)
     raw.fnCreateSyntheticPointerDevice = (decltype(CreateSyntheticPointerDevice) *) GetProcAddress(GetModuleHandleA("user32.dll"), "CreateSyntheticPointerDevice");
@@ -1172,6 +1181,7 @@ namespace platf {
     }
   }
 
+#ifdef SOLTSTLAN_ENABLE_VIGEM
   int alloc_gamepad(input_t &input, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
     auto raw = (input_raw_t *) input.get();
 
@@ -1719,12 +1729,6 @@ namespace platf {
     ds4_update_ts_and_send(vigem, battery.id.globalIndex);
   }
 
-  void freeInput(void *p) {
-    auto input = (input_raw_t *) p;
-
-    delete input;
-  }
-
   std::vector<supported_gamepad_t> &supported_gamepads(input_t *input) {
     if (!input) {
       static std::vector gps {
@@ -1756,6 +1760,31 @@ namespace platf {
     return gps;
   }
 
+#else
+  // Keep the shared input API intact. A failed allocation releases the controller ID.
+  int alloc_gamepad(input_t &, const gamepad_id_t &, const gamepad_arrival_t &, feedback_queue_t) {
+    return -1;
+  }
+
+  void free_gamepad(input_t &, int) {}
+  void gamepad_update(input_t &, int, const gamepad_state_t &) {}
+  void gamepad_touch(input_t &, const gamepad_touch_t &) {}
+  void gamepad_motion(input_t &, const gamepad_motion_t &) {}
+  void gamepad_battery(input_t &, const gamepad_battery_t &) {}
+
+  std::vector<supported_gamepad_t> &supported_gamepads(input_t *) {
+    // The configuration parser takes its default from the first item.
+    static std::vector gps {supported_gamepad_t {"auto", false, ""}};
+    return gps;
+  }
+#endif
+
+  void freeInput(void *p) {
+    auto input = (input_raw_t *) p;
+
+    delete input;
+  }
+
   /**
    * @brief Returns the supported platform capabilities to advertise to the client.
    * @return Capability flags.
@@ -1763,10 +1792,12 @@ namespace platf {
   platform_caps::caps_t get_capabilities() {
     platform_caps::caps_t caps = 0;
 
+#ifdef SOLTSTLAN_ENABLE_VIGEM
     // We support controller touchpad input as long as we're not emulating X360
     if (config::input.gamepad != "x360"sv) {
       caps |= platform_caps::controller_touch;
     }
+#endif
 
     // We support pen and touch input on Win10 1809+
     if (GetProcAddress(GetModuleHandleA("user32.dll"), "CreateSyntheticPointerDevice") != nullptr) {

@@ -17,6 +17,12 @@ extern "C" {
 
 struct AVPacket;
 
+#ifdef _WIN32
+namespace VDISPLAY {
+  class encoder_meter_t;
+}
+#endif
+
 namespace video {
 
   /* Encoding configuration requested by remote client */
@@ -204,6 +210,9 @@ namespace video {
   };
 
   struct encode_session_t {
+#ifdef _WIN32
+    VDISPLAY::encoder_meter_t *meter = nullptr;
+#endif
     virtual ~encode_session_t() = default;
 
     virtual int convert(platf::img_t &img) = 0;
@@ -347,7 +356,7 @@ namespace video {
     void *channel_data
   );
 
-  bool validate_encoder(encoder_t &encoder, bool expect_failure);
+  bool validate_encoder(encoder_t &encoder, bool expect_failure, const std::string &display_override = {});
 
   /**
    * @brief Check if we can allow probing for the encoders.
@@ -360,8 +369,10 @@ namespace video {
    * This is called once at startup and each time a stream is launched to
    * ensure the best encoder is selected. Encoder availability can change
    * at runtime due to all sorts of things from driver updates to eGPUs.
+   * @param display_override Force validation on this newly created display.
+   * @param will_retry A virtual display can still be tried before reporting failure.
    *
    * @warning This is only safe to call when there is no client actively streaming.
    */
-  int probe_encoders();
+  int probe_encoders(const std::string &display_override = {}, bool will_retry = false);
 }  // namespace video

@@ -26,6 +26,7 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "network.h"
 #include "rtsp.h"
 #include "stream.h"
@@ -456,7 +457,7 @@ namespace rtsp_stream {
 
       auto socket = std::move(next_socket);
 
-      auto launch_session {launch_event.view(0s)};
+      auto launch_session = pending_launch();
       if (launch_session && launch_session->grant.may_stream()) {
         // Associate the current RTSP session with this socket and start reading
         socket->session = launch_session;
@@ -489,43 +490,46 @@ namespace rtsp_stream {
      *       the session will be discarded.
      * @param launch_session Streaming session information.
      */
-    void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
-        return;
+    bool session_raise(std::shared_ptr<launch_session_t> launch_session) {
+      std::lock_guard lock {pending_mutex};
+      if (pending) {
+#ifdef _WIN32
+        // A takeover invalidates the old generation, even if the first client
+        // never reached ANNOUNCE or the control connection.
+        if (pending->display_generation == launch_session->display_generation) return false;
+#else
+        return false;
+#endif
       }
-
-      // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
+      pending = std::move(launch_session);
 
       // Arm the timer to expire this launch session if the client times out
       raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-          }
+      raised_timer.async_wait([this, id = pending->id](const boost::system::error_code &ec) {
+        if (ec) return;
+        // An already queued completion may run after cancel and a new launch.
+        std::lock_guard lock {pending_mutex};
+        if (pending && pending->id == id) {
+          BOOST_LOG(debug) << "Event timeout: "sv << pending->unique_id;
+          pending.reset();
         }
       });
+      return true;
+    }
+
+    std::shared_ptr<launch_session_t> pending_launch() {
+      std::lock_guard lock {pending_mutex};
+      return pending;
     }
 
     /**
-     * @brief Clear state for the oldest launch session.
-     * @param launch_session_id The ID of the session to clear.
+     * @brief Clear the matching launch, or cancel all pending admission on takeover.
      */
-    void session_clear(uint32_t launch_session_id) {
-      // We currently only support a single pending RTSP session,
-      // so the ID should always match the one for that session.
-      auto launch_session = launch_event.view(0s);
-      if (launch_session) {
-        if (launch_session->id != launch_session_id) {
-          BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-        } else {
-          raised_timer.cancel();
-          launch_event.pop();
-        }
-      }
+    void session_clear(std::optional<uint32_t> id = std::nullopt) {
+      std::lock_guard lock {pending_mutex};
+      if (!pending || (id && *id != pending->id)) return;
+      raised_timer.cancel();
+      pending.reset();
     }
 
     /**
@@ -537,8 +541,6 @@ namespace rtsp_stream {
       return _session_slots->size();
     }
 
-    safe::event_t<std::shared_ptr<launch_session_t>> launch_event;
-
     /**
      * @brief Clear launch sessions.
      * @param all If true, clear all sessions. Otherwise, only clear timed out and stopped sessions.
@@ -549,6 +551,12 @@ namespace rtsp_stream {
     void clear(bool all = true) {
       auto lg = _session_slots.lock();
 
+      if (all) {
+        // Notify all viewers before waiting on the first one's media threads.
+        for (const auto &slot : *_session_slots) {
+          stream::session::graceful_stop(*slot);
+        }
+      }
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
         auto &slot = *(*i);
         if (all || stream::session::state(slot) == stream::session::state_e::STOPPING) {
@@ -644,6 +652,9 @@ namespace rtsp_stream {
 
     boost::asio::io_context io_context;
     tcp::acceptor acceptor {io_context};
+    // HTTPS raises, RTSP expires and the control channel clears a pending launch.
+    std::mutex pending_mutex;
+    std::shared_ptr<launch_session_t> pending;
     boost::asio::steady_timer raised_timer {io_context};
 
     std::shared_ptr<socket_t> next_socket;
@@ -655,8 +666,12 @@ namespace rtsp_stream {
     server.revoke_sessions(uuid);
   }
 
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
-    server.session_raise(std::move(launch_session));
+  bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
+    if (!server.session_raise(std::move(launch_session))) return false;
+#ifdef _WIN32
+    physical_display::pending();
+#endif
+    return true;
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -679,6 +694,7 @@ namespace rtsp_stream {
   }
 
   void terminate_sessions() {
+    server.session_clear();
     server.clear(true);
   }
 
@@ -1185,7 +1201,11 @@ namespace rtsp_stream {
     }
 
     std::lock_guard lock(authorization_mutex);
-    if (!session.grant.may_stream()) {
+    if (!session.grant.may_stream() || server->pending_launch().get() != &session
+#ifdef _WIN32
+        || !physical_display::admit(session)
+#endif
+    ) {
       respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
       return;
     }
@@ -1197,6 +1217,9 @@ namespace rtsp_stream {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);
+#ifdef _WIN32
+      if (!server->session_count()) physical_display::finished();
+#endif
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
     }

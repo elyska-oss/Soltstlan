@@ -1028,10 +1028,10 @@ namespace platf::dxgi {
       }
 
       // If this is a frame from a derived context, we'll need to map it to D3D11
-      ID3D11Texture2D *frame_texture;
+      frame_t d3d11_frame;
       if (frame->format != AV_PIX_FMT_D3D11) {
-        frame_t d3d11_frame {av_frame_alloc()};
-
+        d3d11_frame.reset(av_frame_alloc());
+        if (!d3d11_frame) return -1;
         d3d11_frame->format = AV_PIX_FMT_D3D11;
 
         auto err = av_hwframe_map(d3d11_frame.get(), frame, AV_HWFRAME_MAP_WRITE | AV_HWFRAME_MAP_OVERWRITE);
@@ -1040,15 +1040,11 @@ namespace platf::dxgi {
           BOOST_LOG(error) << "Failed to map D3D11 frame: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, err);
           return -1;
         }
-
-        // Get the texture from the mapped frame
-        frame_texture = (ID3D11Texture2D *) d3d11_frame->data[0];
-      } else {
-        // Otherwise, we can just use the texture inside the original frame
-        frame_texture = (ID3D11Texture2D *) frame->data[0];
       }
 
-      return base.init_output(frame_texture, frame->width, frame->height);
+      // Keep a derived frame mapped until init_output takes its own texture reference.
+      auto *texture = reinterpret_cast<ID3D11Texture2D *>((d3d11_frame ? d3d11_frame.get() : frame)->data[0]);
+      return texture ? base.init_output(texture, frame->width, frame->height) : -1;
     }
 
   private:

@@ -21,6 +21,8 @@
       </ul>
       <a class="btn btn-danger" href="./troubleshooting#logs">View Logs</a>
     </div>
+    <Physical-Display v-if="platform === 'windows'" :conflicts="displayConflicts"></Physical-Display>
+    <Video-Status v-if="platform === 'windows'"></Video-Status>
     <!-- Version -->
     <div class="card p-2 my-4">
       <div class="card-body" v-if="version">
@@ -54,17 +56,23 @@
   import Navbar from './Navbar.vue'
   import ClientCard from './ClientCard.vue'
   import ResourceCard from './ResourceCard.vue'
+  import VideoStatus from './VideoStatus.vue'
+  import PhysicalDisplay from './PhysicalDisplay.vue'
   import { checkUpdates } from './releases'
 
   let app = createApp({
     components: {
       Navbar,
+      PhysicalDisplay,
+      VideoStatus,
       ClientCard,
       ResourceCard
     },
     data() {
       return {
         version: null,
+        platform: null,
+        displayConflicts: [],
         check: { status: 'loading_latest' },
         logs: null,
       }
@@ -74,6 +82,12 @@
       fetch('./api/logs').then(r => r.text()).then(logs => { this.logs = logs }).catch(console.error)
       try {
         const config = await fetch('./api/config').then(r => r.json())
+        if (/^(1|true|yes|on|enabled?)$/i.test(config.headless_mode)) this.displayConflicts.push('headless_mode')
+        if (config.output_name) this.displayConflicts.push('output_name')
+        if (config.dd_configuration_option && config.dd_configuration_option !== 'disabled') {
+          this.displayConflicts.push('dd_configuration_option')
+        }
+        this.platform = config.platform
         this.version = config.version
         this.check = await checkUpdates(config.version, config.notify_pre_releases)
       } catch (e) {

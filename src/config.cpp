@@ -1336,6 +1336,9 @@ namespace config {
     bool_f(vars, "mouse", input.mouse);
     bool_f(vars, "keyboard", input.keyboard);
     bool_f(vars, "controller", input.controller);
+#if defined(_WIN32) && !defined(SOLTSTLAN_ENABLE_VIGEM)
+    input.controller = false;
+#endif
 
     bool_f(vars, "always_send_scancodes", input.always_send_scancodes);
 

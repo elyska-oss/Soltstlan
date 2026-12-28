@@ -45,6 +45,7 @@
 
       <!-- Input Tab -->
       <inputs
+        :windows-gamepad="windowsGamepad"
         v-if="currentTab === 'input'"
         :config="config"
         :platform="platform">
@@ -141,6 +142,7 @@
         config: null,
         currentTab: "general",
         vdisplayStatus: "1",
+        windowsGamepad: false,
         global_prep_cmd: [],
         global_state_cmd: [],
         server_cmd: [],
@@ -362,6 +364,8 @@
 
           this.vdisplayStatus = this.config.vdisplayStatus;
           delete this.config.vdisplayStatus;
+          this.windowsGamepad = this.config.windowsGamepad === true;
+          delete this.config.windowsGamepad;
 
           fallbackDisplayModeCache = this.config.fallback_mode || "";
 

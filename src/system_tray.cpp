@@ -51,6 +51,7 @@
   #include "confighttp.h"
   #include "display_device.h"
   #include "logging.h"
+  #include "physical_display.h"
   #include "platform/common.h"
   #include "process.h"
   #include "network.h"
@@ -130,6 +131,8 @@ namespace system_tray {
         { .text = TRAY_MSG_NO_APP_RUNNING, .cb = tray_force_stop_cb },
   // Currently display device settings are only supported on Windows
   #ifdef _WIN32
+        {.text = "Switch to TV and lock", .cb = [](struct tray_menu *) { physical_display::tray_action(true); }},
+        {.text = "Auto TV / streaming", .cb = [](struct tray_menu *) { physical_display::tray_action(false); }},
         {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
   #endif
         {.text = "Restart", .cb = tray_restart_cb},

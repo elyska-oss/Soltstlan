@@ -37,18 +37,29 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "process.h"
+#include "rtsp.h"
 #include "utility.h"
 #include "uuid.h"
 #include "web_ui_origin.h"
 
 #ifdef _WIN32
+  #include "physical_display.h"
   #include "platform/windows/utils.h"
+  #include "platform/windows/video_status.h"
 #endif
 
 using namespace std::literals;
 
 namespace confighttp {
   namespace fs = std::filesystem;
+
+#ifdef _WIN32
+  #ifdef SOLTSTLAN_ENABLE_VIGEM
+  constexpr bool windows_gamepad = true;
+  #else
+  constexpr bool windows_gamepad = false;
+  #endif
+#endif
 
   using https_server_t = SimpleWeb::Server<SimpleWeb::HTTPS>;
   using args_t = SimpleWeb::CaseInsensitiveMultimap;
@@ -844,6 +855,7 @@ namespace confighttp {
     output_tree["named_certs"] = named_certs;
 #ifdef _WIN32
     output_tree["platform"] = "windows";
+    output_tree["windowsGamepad"] = windows_gamepad;
 #endif
     output_tree["status"] = true;
     send_response(response, output_tree);
@@ -982,14 +994,72 @@ namespace confighttp {
     output_tree["platform"] = SUNSHINE_PLATFORM;
     output_tree["version"] = PROJECT_VERSION;
 #ifdef _WIN32
-    output_tree["vdisplayStatus"] = (int)proc::vDisplayDriverStatus;
+    output_tree["vdisplayStatus"] = static_cast<int>(proc::vDisplayDriverStatus.load());
 #endif
     auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
     for (auto &[name, value] : vars) {
       output_tree[name] = value;
     }
+#ifdef _WIN32
+    output_tree["windowsGamepad"] = windows_gamepad;
+#endif
     send_response(response, output_tree);
   }
+
+#ifdef _WIN32
+  void physicalDisplay(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    const bool post = request->method == "POST";
+    nlohmann::json input;
+    if (post) {
+      if (!validateContentType(response, request, "application/json")) {
+        return;
+      }
+      std::stringstream body;
+      body << request->content.rdbuf();
+      input = nlohmann::json::parse(body, nullptr, false);
+      if (!input.is_object() || !input.contains("action") || !input["action"].is_string()) {
+        bad_request(response, request, "invalid");
+        return;
+      }
+    }
+
+    try {
+      send_response(response, post ? physical_display::command(input) : physical_display::status());
+    } catch (const std::exception &) {
+      send_response(response, nlohmann::json {{"status", false}, {"error", "unavailable"}},
+                    SimpleWeb::StatusCode::server_error_internal_server_error);
+    }
+  }
+
+  void getVideoStatus(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    const auto state = VDISPLAY::video_status.read();
+    const auto &window = state.stream.window;
+    send_response(response, nlohmann::json {
+      {"status", true},
+      {"driverStatus", static_cast<int>(proc::vDisplayDriverStatus.load())},
+      {"driver", state.driver},
+      {"renderGpu", state.render_gpu},
+      {"virtualDisplay", state.virtual_display},
+      {"probeEncoder", state.probe_encoder},
+      {"captureGpu", state.stream.gpu},
+      {"captureDisplay", state.stream.display},
+      {"encoder", state.stream.encoder},
+      {"codec", state.stream.codec},
+      {"encoderLatencyP95Ms", window ? nlohmann::json(window->latency_p95_ms) : nlohmann::json(nullptr)},
+      {"encodedFps", window ? nlohmann::json(window->fps) : nlohmann::json(nullptr)},
+      {"encoderSamples", window ? window->samples : 0},
+      {"diagnostic", state.diagnostic}
+    });
+  }
+#endif
 
   /**
    * @brief Get the locale setting.
@@ -1379,6 +1449,7 @@ namespace confighttp {
       std::string uuid = input_tree["uuid"].get<std::string>();
 
       nlohmann::json output_tree;
+      std::lock_guard admission {rtsp_stream::authorization_mutex};
       const auto &apps = proc::proc.get_apps();
       for (auto &app : apps) {
         if (app.uuid == uuid) {
@@ -1529,6 +1600,11 @@ namespace confighttp {
     server.resource["^/api/apps/close$"]["POST"] = closeApp;
     server.resource["^/api/logs$"]["GET"] = getLogs;
     server.resource["^/api/config$"]["GET"] = getConfig;
+#ifdef _WIN32
+    server.resource["^/api/video-status$"]["GET"] = getVideoStatus;
+    server.resource["^/api/physical-display$"]["GET"] = physicalDisplay;
+    server.resource["^/api/physical-display$"]["POST"] = physicalDisplay;
+#endif
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;
     server.resource["^/api/restart$"]["POST"] = restart;

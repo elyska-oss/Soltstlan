@@ -26,12 +26,14 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "nvenc/nvenc_base.h"
 #include "platform/common.h"
 #include "sync.h"
 #include "video.h"
 
 #ifdef _WIN32
+  #include "platform/windows/video_status.h"
   #include "platform/windows/virtual_display.h"
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
@@ -1085,7 +1087,16 @@ namespace video {
    * @param display_names The list of display names to repopulate.
    * @param current_display_index The current display index or -1 if not yet known.
    */
-  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index, std::string &preferred_display_name) {
+  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index, const std::string &preferred_display_name) {
+#ifdef _WIN32
+    // Keep a physical session pinned even if the old GDI name disappears.
+    // A display-switch hotkey can only select this single verified output.
+    if (physical_display::enabled()) {
+      display_names = {physical_display::capture_name()};
+      current_display_index = 0;
+      return;
+    }
+#endif
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
     const auto output_name { display_device::map_output_name(config::video.output_name) };
     std::string current_display_name = preferred_display_name;
@@ -1124,6 +1135,15 @@ namespace video {
         }
       }
 
+#ifdef _WIN32
+      // Avoid silently capturing the physical desktop while Windows is
+      // rebuilding the virtual output after a mode change.
+      if (proc::proc.virtual_display) {
+        display_names.emplace_back(current_display_name);
+        current_display_index = static_cast<int>(display_names.size()) - 1;
+        return;
+      }
+#endif
       // The old display was removed, so we'll start back at the first display again
       BOOST_LOG(warning) << "Previous active display ["sv << current_display_name << "] is no longer present"sv;
     } else {
@@ -1134,11 +1154,6 @@ namespace video {
         }
       }
     }
-  }
-
-  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
-    static std::string empty_str = "";
-    refresh_displays(dev_type, display_names, current_display_index, empty_str);
   }
 
   void captureThread(
@@ -1179,10 +1194,10 @@ namespace video {
     if (!disp) {
       // Get all the monitor names now, rather than at boot, to
       // get the most up-to-date list available monitors
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, proc::proc.display_name);
       disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
       if (disp) {
-        proc::proc.display_name = display_names[display_p];
+        proc::proc.set_display_name(display_names[display_p]);
       } else {
         return;
       }
@@ -1382,7 +1397,7 @@ namespace video {
               // reset_display() will sleep between retries
               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
               if (disp) {
-                proc::proc.display_name = display_names[display_p];
+                proc::proc.set_display_name(display_names[display_p]);
                 break;
               }
             }
@@ -1417,6 +1432,11 @@ namespace video {
     auto &vps = session.vps;
 
     // send the frame to the encoder
+#ifdef _WIN32
+    if (session.meter) {
+      session.meter->submit(frame_nr);
+    }
+#endif
     auto ret = avcodec_send_frame(ctx.get(), frame);
     if (ret < 0) {
       char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
@@ -1436,6 +1456,11 @@ namespace video {
         return ret;
       }
 
+#ifdef _WIN32
+      if (session.meter) {
+        session.meter->complete(av_packet->pts);
+      }
+#endif
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
@@ -1482,12 +1507,22 @@ namespace video {
   }
 
   int encode_nvenc(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+#ifdef _WIN32
+    if (session.meter) {
+      session.meter->submit(frame_nr);
+    }
+#endif
     auto encoded_frame = session.encode_frame(frame_nr);
     if (encoded_frame.data.empty()) {
       BOOST_LOG(error) << "NvENC returned empty packet";
       return -1;
     }
 
+#ifdef _WIN32
+    if (session.meter) {
+      session.meter->complete(encoded_frame.frame_index);
+    }
+#endif
     if (frame_nr != encoded_frame.frame_index) {
       BOOST_LOG(error) << "NvENC frame index mismatch " << frame_nr << " " << encoded_frame.frame_index;
     }
@@ -1979,6 +2014,20 @@ namespace video {
       }
     }
 
+#ifdef _WIN32
+    // All Windows encoders use parallel encoding. Probes and input-only
+    // connections never reach this point. Drop the entry on reinit or exit.
+    const auto stream = VDISPLAY::video_status.begin_stream({
+      disp->capture_gpu, disp->capture_display, std::string {encoder.name}, encoder.codec_from_config(config).name
+    });
+    VDISPLAY::encoder_meter_t meter;
+    session->meter = &meter;
+    auto stream_guard = util::fail_guard([&]() {
+      session->meter = nullptr;
+      VDISPLAY::video_status.end_stream(stream);
+    });
+#endif
+
     std::chrono::steady_clock::time_point encode_frame_timestamp;
     bool missing_frame_timestamp_warning_logged = false;
 
@@ -2055,6 +2104,12 @@ namespace video {
         break;
       }
 
+#ifdef _WIN32
+      if (meter.ready) {
+        VDISPLAY::video_status.publish(stream, *meter.ready);
+        meter.ready.reset();
+      }
+#endif
       session->request_normal_frame();
     }
   }
@@ -2203,7 +2258,7 @@ namespace video {
 
     while (encode_session_ctx_queue.running()) {
       // Refresh display names since a display removal might have caused the reinitialization
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, proc::proc.display_name);
 
       // Process any pending display switch with the new list of displays
       if (switch_display_event->peek()) {
@@ -2529,8 +2584,8 @@ namespace video {
     return flag;
   }
 
-  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
-    const auto output_name {display_device::map_output_name(config::video.output_name)};
+  bool validate_encoder(encoder_t &encoder, bool expect_failure, const std::string &display_override) {
+    const auto output_name = display_override.empty() ? display_device::map_output_name(config::video.output_name) : display_override;
     std::shared_ptr<platf::display_t> disp;
 
     BOOST_LOG(info) << "Trying encoder ["sv << encoder.name << ']';
@@ -2710,7 +2765,18 @@ namespace video {
     return true;
   }
 
-  int probe_encoders() {
+  int probe_encoders(const std::string &display_override, bool will_retry) {
+#ifdef _WIN32
+    auto probe_failed = util::fail_guard([&]() {
+      if (!will_retry) {
+        VDISPLAY::video_status.update([](auto &s) {
+          s.probe_encoder.clear();
+          s.diagnostic = "probe_failed";
+        });
+      }
+    });
+#endif
+
     if (!allow_encoder_probing()) {
       // Error already logged
       return -1;
@@ -2718,12 +2784,19 @@ namespace video {
 
     auto encoder_list = encoders;
 
-    // If we already have a good encoder, check to see if another probe is required
-    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    // A virtual display can appear and disappear without changing the list
+    // of adapters. Never reuse its probe on a subsequent physical desktop.
+    static bool probed_display_override = false;
+    if (!probed_display_override && display_override.empty() && chosen_encoder &&
+        !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+#ifdef _WIN32
+      probe_failed.disable();
+#endif
       return 0;
     }
 
     // Restart encoder selection
+    probed_display_override = !display_override.empty();
     auto previous_encoder = chosen_encoder;
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
@@ -2756,7 +2829,7 @@ namespace video {
 
         if (encoder->name == config::video.encoder) {
           // Remove the encoder from the list entirely if it fails validation
-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, display_override)) {
             pos = encoder_list.erase(pos);
             break;
           }
@@ -2784,7 +2857,7 @@ namespace video {
         auto encoder = *pos;
 
         // Remove the encoder from the list entirely if it fails validation
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, display_override)) {
           pos = encoder_list.erase(pos);
           continue;
         }
@@ -2821,7 +2894,7 @@ namespace video {
         // If we've used a previous encoder and it's not this one, we expect this encoder to
         // fail to validate. It will use a slightly different order of checks to more quickly
         // eliminate failing encoders.
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, display_override)) {
           pos = encoder_list.erase(pos);
           continue;
         }
@@ -2835,6 +2908,10 @@ namespace video {
     }
 
     if (chosen_encoder == nullptr) {
+      if (will_retry) {
+        BOOST_LOG(info) << "No encoder found on the current display. Retrying on a virtual display."sv;
+        return -1;
+      }
       const auto output_name {display_device::map_output_name(config::video.output_name)};
       BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
       if (!config::video.adapter_name.empty() || !output_name.empty()) {
@@ -2850,6 +2927,19 @@ namespace video {
     BOOST_LOG(info);
 
     auto &encoder = *chosen_encoder;
+
+#ifdef _WIN32
+    probe_failed.disable();
+    VDISPLAY::video_status.update([&](auto &s) {
+      s.probe_encoder = encoder.name;
+      if (s.diagnostic == "probe_failed" || s.diagnostic == "encoder_fallback") {
+        s.diagnostic.clear();
+      }
+      if (!config::video.encoder.empty() && config::video.encoder != encoder.name) {
+        s.diagnostic = "encoder_fallback";
+      }
+    });
+#endif
 
     last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
     last_encoder_probe_supported_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&

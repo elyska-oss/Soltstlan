@@ -20,6 +20,10 @@ namespace input {
   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const crypto::client_grant_t &grant);
 
   [[nodiscard]] std::unique_ptr<platf::deinit_t> init();
+#ifdef _WIN32
+  // Call after joining the sessions and before stopping the shared worker.
+  void stop_dispatch();
+#endif
 
   bool probe_gamepads();
 

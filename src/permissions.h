@@ -93,6 +93,13 @@ namespace crypto {
   };
 
   constexpr bool grant_confirmed(PERM previous, PERM requested, bool confirmed) {
+#if defined(_WIN32) && !defined(SOLTSTLAN_ENABLE_VIGEM)
+    // Preserve the stored mask while requiring consent for all available actions.
+    constexpr auto available = static_cast<PERM>(static_cast<uint32_t>(PERM::_full_access) & ~static_cast<uint32_t>(PERM::input_controller));
+    if ((requested & available) == available && (previous & available) != available && !confirmed) {
+      return false;
+    }
+#endif
     return (requested & PERM::_full_access) != PERM::_full_access ||
            (previous & PERM::_full_access) == PERM::_full_access || confirmed;
   }

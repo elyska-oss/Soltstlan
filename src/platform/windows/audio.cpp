@@ -5,7 +5,11 @@
 #define INITGUID
 
 // standard includes
+#include <algorithm>
+#include <array>
 #include <format>
+#include <mutex>
+#include <optional>
 
 // platform includes
 #include <Audioclient.h>
@@ -17,6 +21,7 @@
 
 // local includes
 #include "misc.h"
+#include "physical_audio.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -226,13 +231,23 @@ namespace platf::audio {
 
   class co_init_t: public deinit_t {
   public:
-    co_init_t() {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+    co_init_t() = default;
+    co_init_t(const co_init_t &) = delete;
+    co_init_t &operator=(const co_init_t &) = delete;
+
+    bool ready() const {
+      // A caller already in an STA can use COM without changing apartments.
+      return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE;
     }
 
     ~co_init_t() override {
-      CoUninitialize();
+      if (SUCCEEDED(status)) {
+        CoUninitialize();
+      }
     }
+
+  private:
+    const HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
   };
 
   class prop_var_t {
@@ -1151,6 +1166,121 @@ namespace platf::audio {
     std::string assigned_sink;
   };
 }  // namespace platf::audio
+
+namespace physical_audio {
+  namespace {
+    using namespace platf::audio;
+
+    // Keep only endpoint IDs across threads. An HDMI device can be inactive
+    // during streaming and the three defaults need not be the same device.
+    std::mutex mutex;
+    std::optional<std::array<std::wstring, ERole_enum_count>> saved;
+    constexpr std::array roles {eConsole, eMultimedia, eCommunications};
+
+    // Do not construct the streaming audio control here. Creating it can
+    // install a configured driver, and set_sink() would change all roles.
+    device_enum_t devices(const co_init_t &com) {
+      device_enum_t result;
+      if (com.ready()) {
+        CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &result);
+      }
+      return result;
+    }
+
+    bool active(IMMDevice *device) {
+      DWORD state {};
+      return device && SUCCEEDED(device->GetState(&state)) && state == DEVICE_STATE_ACTIVE;
+    }
+
+    // Distinguish an absent default from an endpoint query failure. Only the
+    // former lets us install a known, active default without comparing IDs.
+    std::optional<std::wstring> current(IMMDeviceEnumerator *enumerator, ERole role) {
+      device_t device;
+      const auto status = enumerator->GetDefaultAudioEndpoint(eRender, role, &device);
+      if (status == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        return std::wstring {};
+      }
+      wstring_t id;
+      if (FAILED(status) || !active(device.get()) || FAILED(device->GetId(&id)) || !id || !*id.get()) {
+        return std::nullopt;
+      }
+      return std::wstring {id.get()};
+    }
+  }  // namespace
+
+  void remember() {
+    std::lock_guard lock {mutex};
+    if (saved) {
+      return;
+    }
+    co_init_t com;
+    auto enumerator = devices(com);
+    if (!enumerator) {
+      return;
+    }
+    saved.emplace();
+    for (const auto role : roles) {
+      if (auto id = current(enumerator.get(), role)) {
+        (*saved)[role] = std::move(*id);
+      }
+    }
+  }
+
+  bool available() {
+    co_init_t com;
+    auto enumerator = devices(com);
+    if (!enumerator) {
+      return false;
+    }
+    const auto id = current(enumerator.get(), eConsole);
+    return id && !id->empty();
+  }
+
+  bool restore() {
+    std::lock_guard lock {mutex};
+    if (!saved || std::ranges::all_of(*saved, [](const auto &id) { return id.empty(); })) {
+      saved.reset();
+      return true;
+    }
+    co_init_t com;
+    auto enumerator = devices(com);
+    if (!enumerator) {
+      return false;
+    }
+    policy_t policy;
+    bool complete = true;
+    for (const auto role : roles) {
+      const auto &id = (*saved)[role];
+      if (id.empty()) {
+        continue;
+      }
+      const auto before = current(enumerator.get(), role);
+      if (before == id) {
+        continue;
+      }
+      device_t target;
+      if (!before || FAILED(enumerator->GetDevice(id.c_str(), &target)) || !active(target.get())) {
+        complete = false;
+        continue;
+      }
+      if (!policy && FAILED(CoCreateInstance(CLSID_CPolicyConfigClient, nullptr, CLSCTX_ALL, IID_IPolicyConfig, (void **) &policy))) {
+        return false;
+      }
+      if (FAILED(policy->SetDefaultEndpoint(id.c_str(), role)) || current(enumerator.get(), role) != id) {
+        complete = false;
+      }
+    }
+    if (complete) {
+      saved.reset();
+    }
+    return complete;
+  }
+
+  void clear() {
+    std::lock_guard lock {mutex};
+    saved.reset();
+  }
+}  // namespace physical_audio
 
 namespace platf {
 

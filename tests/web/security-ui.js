@@ -26,6 +26,21 @@ async function open(t, path, locale = 'en', config = {}) {
   const dialogs = [];
   const posts = [];
   const pending = { request_id: 'fixture-request', address: '192.0.2.11' };
+  const video = { status: true, driver: 'SoltstlanVDA', driverStatus: 0, probeEncoder: 'quicksync' };
+  const desktop = { width: 2560, height: 1440, millihertz: 59940 };
+  const signal = { width: 3840, height: 2160, millihertz: 60000 };
+  const display = {
+    status: true, phase: 'off', enabled: false, locked: false, hdr: false,
+    tvId: '', plugId: '', hotkey: '', hotkeyActive: false, issue: '', capture: '', requested: {},
+    devices: [
+      { id: 'tv-12345678', name: 'Same model', connector: 'HDMI', display: 'DISPLAY1',
+        primary: true, active: true, hdr: true, mode: desktop, signal, modes: [desktop, signal] },
+      { id: 'plug-87654321', name: 'Same model', connector: 'DP', display: '',
+        primary: false, active: false, hdr: null, mode: {}, modes: [desktop] }
+    ]
+  };
+  const commands = [];
+  const windowsGamepad = config.windowsGamepad ?? false;
   let approve = false;
   page.on('pageerror', error => errors.push(error.message));
   page.on('dialog', async dialog => {
@@ -41,19 +56,30 @@ async function open(t, path, locale = 'en', config = {}) {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === origin) {
+      if (request.method() === 'POST' && url.pathname === '/api/physical-display') {
+        if (request.headers()['content-type'] !== 'application/json') errors.push('Missing JSON content type');
+        posts.push({ path: url.pathname, body: request.postDataJSON() });
+        const next = commands.shift();
+        if (next?.status === false) return route.fulfill({ json: next });
+        return route.fulfill({ json: Object.assign(display, next) });
+      }
       if (request.method() === 'POST' && ['/api/config', '/api/pin', '/api/clients/update'].includes(url.pathname)) {
         posts.push({ path: url.pathname, body: request.postDataJSON() });
         return route.fulfill({ json: { status: true } });
       }
       const data = {
         '/api/configLocale': { locale },
-        '/api/config': { status: true, platform: 'windows', ...config },
-        '/api/clients/list': { status: true, platform: 'windows', named_certs: [device] },
+        '/api/config': { status: true, platform: 'windows', windowsGamepad, ...config },
+        '/api/video-status': video,
+        '/api/physical-display': display,
+        '/api/apps': { apps: [], current_app: '', host_name: '', host_uuid: '' },
+        '/api/logs': '',
+        '/api/clients/list': { status: true, platform: 'windows', windowsGamepad, named_certs: [device] },
         '/api/pin': pending
       };
       if (Object.hasOwn(data, url.pathname)) return route.fulfill({ json: data[url.pathname] });
       const file = resolve(web, '.' + url.pathname);
-      if (file.startsWith(web + sep) && /^\/(assets\/|images\/|config\.html$|pin\.html$)/.test(url.pathname)) {
+      if (file.startsWith(web + sep) && /^\/(assets\/|images\/|index\.html$|config\.html$|pin\.html$|apps\.html$)/.test(url.pathname)) {
         return route.fulfill({ path: file });
       }
     }
@@ -62,8 +88,34 @@ async function open(t, path, locale = 'en', config = {}) {
   });
   await page.goto(origin + path);
   await page.locator('#app:not([v-cloak])').waitFor();
-  return { page, messages, dialogs, posts, pending, confirm: () => { approve = true; } };
+  return { page, messages, dialogs, posts, pending, video, display, commands, confirm: () => { approve = true; } };
 }
+
+test('video status distinguishes live capture from probes and clears stale details after authentication failure', async t => {
+  const { page, messages, video } = await open(t, '/index.html', 'zh');
+  const card = page.locator('#video-status');
+  const strings = messages.video_status;
+  await card.getByText(strings.idle).waitFor();
+  assert.ok((await card.innerText()).includes(strings.probe_encoder));
+  assert.equal(await card.getByText(strings.capture_gpu).count(), 0);
+  Object.assign(video, { captureGpu: 'Intel VF', captureDisplay: 'DISPLAY2', encoder: 'quicksync', codec: 'h264_qsv' });
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await refresh();
+  await card.getByText(strings.streaming).waitFor();
+  assert.match(await card.innerText(), /Intel VF · DISPLAY2/);
+  assert.match(await card.innerText(), /quicksync · h264_qsv/);
+  await card.getByText(strings.waiting).waitFor();
+  Object.assign(video, { diagnostic: 'gpu_mismatch', encoderLatencyP95Ms: 3.141, encodedFps: 59.94, encoderSamples: 60 });
+  await refresh();
+  await card.getByText(strings.gpu_mismatch).waitFor();
+  assert.match(await card.innerText(), /3\.14 ms · 60 个样本/);
+  assert.match(await card.innerText(), /59\.9 fps/);
+  assert.equal(await card.getByRole('link').getAttribute('href'), './troubleshooting#logs');
+  await page.route(origin + '/api/video-status', route => route.fulfill({ status: 401 }));
+  await refresh();
+  await card.getByText(strings.read_failed).waitFor();
+  assert.doesNotMatch(await card.innerText(), /h264_qsv|Intel VF|59\.9 fps/);
+});
 
 async function submit(page, button, path) {
   const response = page.waitForResponse(r => r.url() === origin + path && r.request().method() === 'POST');
@@ -146,27 +198,28 @@ test('PIN approval displays the peer, respects cancellation and binds the approv
   assert.equal(posts[0].body.request_id, pending.request_id);
 });
 
-test('effective full access needs confirmation even without reserved file permissions', async t => {
-  const {page, messages, dialogs, posts, confirm} = await open(t, '/pin.html#PIN', 'zh');
-  await page.locator('#client-list .btn-primary').click();
-  assert.equal(await page.locator('#allow_client_commands').isChecked(), false);
-  const controls = page.locator('#client-list button.btn-outline-secondary');
-  assert.equal(await controls.count(), 9);
-  for (let remaining = 9; remaining; --remaining) {
-    assert.equal(await controls.count(), remaining);
-    await controls.first().click();
-  }
-  const save = page.locator('#client-list .btn-success:has(.fa-check)');
-  await save.click();
-  assert.deepEqual(dialogs, [['confirm', messages.pin.confirm_full_access]]);
-  assert.equal(posts.length, 0);
-  confirm();
-  await submit(page, save, '/api/clients/update');
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].body.perm, 0x07131F00);
-  assert.equal(posts[0].body.confirm_full_access, true);
-  assert.equal(posts[0].body.allow_client_commands, false);
-});
+for (const windowsGamepad of [false, true]) {
+  test('effective full access needs confirmation with windowsGamepad=' + windowsGamepad, async t => {
+    const {page, messages, dialogs, posts, confirm} = await open(t, '/pin.html#PIN', 'zh', { windowsGamepad });
+    await page.locator('#client-list .btn-primary').click();
+    assert.equal(await page.locator('#allow_client_commands').isChecked(), false);
+    const controls = page.locator('#client-list button.btn-outline-secondary');
+    for (let remaining = windowsGamepad ? 9 : 8; remaining; --remaining) {
+      assert.equal(await controls.count(), remaining);
+      await controls.first().click();
+    }
+    const save = page.locator('#client-list .btn-success:has(.fa-check)');
+    await save.click();
+    assert.deepEqual(dialogs, [['confirm', messages.pin.confirm_full_access]]);
+    assert.equal(posts.length, 0);
+    confirm();
+    await submit(page, save, '/api/clients/update');
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body.perm, windowsGamepad ? 0x07131F00 : 0x07131E00);
+    assert.equal(posts[0].body.confirm_full_access, true);
+    assert.equal(posts[0].body.allow_client_commands, false);
+  });
+}
 
 test('keyboard and clipboard read can be selected without launch, write or other input', async t => {
   const {page, messages, dialogs, posts} = await open(t, '/pin.html#PIN');
@@ -178,4 +231,158 @@ test('keyboard and clipboard read can be selected without launch, write or other
   assert.deepEqual(dialogs, []);
   assert.equal(posts[0].body.perm, 0x03021000);
   assert.equal(posts[0].body.confirm_full_access, false);
+});
+
+test('default Windows builds hide gamepad controls and preserve previous settings', async t => {
+  const {page, messages, posts} = await open(t, '/config.html#input', 'zh', { gamepad: 'ds4' });
+  await page.getByText(messages.config.gamepad_unavailable).waitFor();
+  assert.equal(await page.locator('#gamepad, #controller').count(), 0);
+  await page.locator('#keyboard').waitFor();
+  await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
+  assert.equal(posts[0].body.gamepad, 'ds4');
+  assert.equal(Object.hasOwn(posts[0].body, 'windowsGamepad'), false);
+  await page.goto(origin + '/apps.html');
+  await page.getByRole('button', { name: messages.apps.add_new }).click();
+  await page.locator('#appName').waitFor();
+  assert.equal(await page.locator('#gamepad').count(), 0);
+});
+
+test('a ViGEm-enabled build offers gamepad settings and per-app overrides', async t => {
+  const {page, messages} = await open(t, '/config.html#input', 'en', { windowsGamepad: true });
+  await page.locator('#controller').waitFor();
+  await page.locator('#gamepad').waitFor();
+  await page.goto(origin + '/apps.html');
+  await page.getByRole('button', { name: messages.apps.add_new }).click();
+  await page.locator('#gamepad').waitFor();
+});
+
+const displayPath = '/api/physical-display';
+const savedProfile = {
+  enabled: true, phase: 'tv', tvId: 'tv-12345678', plugId: 'plug-87654321',
+  hotkey: 'Ctrl+Alt+Shift+Y', hotkeyActive: true, hdr: true
+};
+const refreshDisplay = page => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+test('TV setup binds distinct IDs, identifies active displays and confirms only the current trial', async t => {
+  const {page, messages, commands, posts, display} = await open(t, '/index.html', 'zh', { headless_mode: 'enabled' });
+  const strings = messages.physical_display;
+  const card = page.locator('#physical-display');
+  const button = key => card.getByRole('button', { name: strings[key], exact: true });
+  const send = key => submit(page, button(key), displayPath);
+  await button('setup').click();
+  assert.match(await card.innerText(), /headless_mode/);
+  assert.equal(await button('preview').isDisabled(), true);
+  await send('identify');
+  assert.deepEqual(posts.at(-1).body, { action: 'identify' });
+  await card.locator('#tvId').selectOption(savedProfile.tvId);
+  assert.equal(await card.locator('#plugId option[value="tv-12345678"]').isDisabled(), true);
+  await card.locator('#plugId').selectOption(savedProfile.plugId);
+  assert.match(await card.innerText(), /2560 × 1440 · 59\.94\sHz/);
+  assert.match(await card.innerText(), /3840 × 2160 · 60\sHz/);
+  await card.locator('summary').last().click();
+  assert.ok((await card.innerText()).includes(strings.preferred));
+  assert.equal(await card.locator('#plug-hdr').isChecked(), false);
+  await card.locator('#plug-hdr').check();
+  await card.locator('#tv-hotkey').selectOption(savedProfile.hotkey);
+  await refreshDisplay(page);
+  commands.push({ status: false, error: 'initial_tv_only' });
+  await send('preview');
+  await card.getByText(strings.errors.initial_tv_only).waitFor();
+  assert.deepEqual(posts.at(-1).body, {
+    action: 'preview', tvId: savedProfile.tvId, plugId: savedProfile.plugId, hotkey: savedProfile.hotkey, hdr: true
+  });
+  commands.push({ ...savedProfile, phase: 'preview', seconds: 15, previewId: 'trial-1' });
+  await send('preview');
+  await card.getByRole('timer').waitFor();
+  assert.match(await card.getByRole('timer').innerText(), /15/);
+  assert.equal(await button('disable').count(), 0);
+  commands.push({ phase: 'off', enabled: false, tvId: '', plugId: '' });
+  await send('rollback');
+  assert.deepEqual(posts.at(-1).body, { action: 'cancel', previewId: 'trial-1' });
+  await button('setup').click();
+  await card.locator('#tvId').selectOption(savedProfile.tvId);
+  await card.locator('#plugId').selectOption(savedProfile.plugId);
+  await card.locator('#tv-hotkey').selectOption(savedProfile.hotkey);
+  await card.locator('#plug-hdr').check();
+  commands.push({ ...savedProfile, phase: 'preview', seconds: 12, previewId: 'trial-2' });
+  await send('preview');
+  await button('confirm').waitFor();
+  commands.push({ phase: 'tv' });
+  await send('confirm');
+  assert.deepEqual(posts.at(-1).body, { action: 'confirm', previewId: 'trial-2' });
+  await card.getByText(strings.saved).waitFor();
+  assert.equal(await card.locator('kbd').innerText(), savedProfile.hotkey);
+  display.devices.push({ ...display.devices[1] });
+  await refreshDisplay(page);
+  await card.getByText(strings.unavailable).waitFor();
+  await button('edit').click();
+  assert.equal(await button('preview').isDisabled(), true);
+  display.devices.splice(1);
+  await refreshDisplay(page);
+  await card.getByText(strings.errors.missing).waitFor();
+  assert.equal(await button('preview').isDisabled(), true);
+});
+
+test('host rollback, lost authentication and expired trials do not trigger commands', async t => {
+  const {page, messages, display, posts} = await open(t, '/index.html');
+  const card = page.locator('#physical-display');
+  const strings = messages.physical_display;
+  await card.getByText(strings.setup).waitFor();
+  Object.assign(display, savedProfile, { phase: 'preview', seconds: 1, previewId: 'active' });
+  await refreshDisplay(page);
+  await card.getByRole('timer').waitFor();
+  display.issue = 'apply_failed';
+  await refreshDisplay(page);
+  await card.getByText(strings.errors.apply_failed).waitFor();
+  assert.equal(await card.getByText(strings.confirm).isDisabled(), true);
+  display.issue = '';
+  Object.assign(display, { phase: 'off', enabled: false });
+  await card.getByText(strings.ended).waitFor();
+  assert.equal(await card.getByText(strings.confirm).count(), 0);
+  Object.assign(display, savedProfile);
+  await refreshDisplay(page);
+  await card.getByText(strings.lock).waitFor();
+  await page.route(origin + displayPath, route => route.fulfill({ status: 401, json: { status: false } }));
+  await refreshDisplay(page);
+  await card.getByText(strings.refresh).waitFor();
+  assert.doesNotMatch(await card.innerText(), /DISPLAY1|Same model|87654321/);
+  assert.equal(posts.length, 0);
+});
+
+test('takeover requires confirmation, locks the TV, and Auto and remove are explicit', async t => {
+  const {page, messages, display, dialogs, posts, commands, confirm} = await open(t, '/index.html');
+  const card = page.locator('#physical-display');
+  const strings = messages.physical_display;
+  const button = key => card.getByRole('button', { name: strings[key], exact: true });
+  await button('setup').waitFor();
+  Object.assign(display, savedProfile, { hotkeyActive: false });
+  await refreshDisplay(page);
+  await button('lock').waitFor();
+  assert.ok((await card.innerText()).includes(strings.unregistered));
+  commands.push({ status: false, error: 'takeover_required' });
+  await submit(page, button('lock'), displayPath);
+  await card.getByText(strings.errors.takeover_required).waitFor();
+  assert.deepEqual(posts[0].body, { action: 'lock' });
+  Object.assign(display, { phase: 'reconnecting', seconds: 8, capture: 'DISPLAY2',
+    requested: { width: 1920, height: 1080, millihertz: 120000, hdr: false } });
+  await refreshDisplay(page);
+  await button('takeover').waitFor();
+  assert.match(await card.innerText(), /1920 × 1080 · 120\sHz · SDR/);
+  assert.equal(await button('disable').count(), 0);
+  await button('takeover').click();
+  assert.deepEqual(dialogs, [['confirm', strings.confirm_takeover]]);
+  assert.equal(posts.length, 1);
+  confirm();
+  commands.push({ phase: 'tv', locked: true });
+  await submit(page, button('takeover'), displayPath);
+  assert.deepEqual(posts.at(-1).body, { action: 'lock', takeover: true });
+  await button('restore').waitFor();
+  commands.push({ locked: false });
+  await submit(page, button('auto'), displayPath);
+  assert.deepEqual(posts.at(-1).body, { action: 'auto' });
+  commands.push({ phase: 'off', enabled: false });
+  await submit(page, button('disable'), displayPath);
+  assert.deepEqual(dialogs.at(-1), ['confirm', strings.confirm_disable]);
+  assert.deepEqual(posts.at(-1).body, { action: 'disable' });
+  await button('setup').waitFor();
 });

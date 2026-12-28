@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <list>
+#include <optional>
 
 // local includes
 #include "crypto.h"
@@ -68,6 +69,7 @@ namespace rtsp_stream {
 
   #ifdef _WIN32
     GUID display_guid{};
+    std::uint64_t display_generation {};
   #endif
   };
 
@@ -78,7 +80,8 @@ namespace rtsp_stream {
   std::uint32_t announced_encryption(const sdp_attributes_t &args);
   bool media_encryption_allowed(int mode, const launch_session_t &session, std::uint32_t enabled);
 
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+  // A single pending handshake owns the RTSP listener until connected or expired.
+  [[nodiscard]] bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
 
   /**
    * @brief Clear state for the specified launch session.

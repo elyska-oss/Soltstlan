@@ -27,6 +27,8 @@ For a trusted LAN, merge the [secure example](examples/soltstlan-lan.conf) after
 The Windows directory is relative to the executable. The Unix paths and
 platform-specific options below are retained as upstream reference material.
 
+On a fresh Windows installation, **Launch on Startup** starts `SoltstlanService` immediately and at boot. Clear it to start manually from the Start menu. Upgrades preserve the current service startup mode unless you change the selection. This [installer choice](building-windows.md) is independent of `soltstlan.conf`.
+
 ## General
 
 ### locale
@@ -288,7 +290,7 @@ Named commands clients with the server command permission can request during str
 
 ### hide_tray_controls
 
-Hide the host controls in the system tray. Disabled by default.
+Hide the host controls in the system tray, including the Windows TV switching commands. Disabled by default. The registered TV recovery shortcut and authenticated home page remain available while the host runs.
 
 ### enable_pairing
 
@@ -299,6 +301,8 @@ Accept new pairing requests. Enabled by default. Disabling this leaves existing 
 Advertise the host on the LAN using mDNS. Enabled by default.
 
 ## Input
+
+The standard Windows build omits ViGEmClient and the ViGEmBus installer. Settings for emulated gamepads, controller rumble and per-app gamepad overrides require the [optional ViGEm build](building-windows.md) and a working ViGEmBus driver. Windows controllers connected directly to the host work independently. Client keyboard, mouse, touch and pen input still depend on host settings and client permissions.
 
 ### controller
 
@@ -747,6 +751,18 @@ Forward controller rumble events to clients. Enabled by default.
 
 ## Audio/Video
 
+### TV and dummy plug
+
+Windows only, off by default. Use **Home → TV and dummy plug** to [bind and test the outputs](physical-display-switching.md). Start with only the TV active and the plug connected. Save the tested layout within 15 seconds. The host stores the device IDs, TV mode, known HDR state, local recovery shortcut and lock in `physical-display.json` beside the host configuration. Manage these settings on the home page. They have no corresponding keys in `soltstlan.conf`.
+
+While the profile is active, these rules apply.
+
+- **Auto** selects the bound plug alone for an authorized video launch. **Lock to TV** blocks remote launches and resumes until you select **Auto**. The suggested local recovery shortcut is **Ctrl+Alt+Shift+T**. It takes over the desktop immediately and locks the TV.
+- The binding takes precedence over [output_name](#output_name), [dd_configuration_option](#dd_configuration_option) and [headless_mode](#headless_mode). Explicit virtual display requests from an app or client are rejected. **Remove display profile** returns control to the saved standard settings.
+- [Resolution](#dd_resolution_option), [refresh rate](#dd_refresh_rate_option) and [mode remapping](#dd_mode_remapping) still apply. Enable **Optimize game settings** on the client for resolution changes. With optimization off, the plug uses its current or preferred resolution. Refresh rate requests remain independent.
+- The profile controls the plug's HDR policy independently of [dd_hdr_option](#dd_hdr_option). The default is SDR. An HDR request requires both the profile's HDR option and a compatible display and encoding path.
+- A last-viewer disconnect starts a 15-second reconnect window. An explicit quit requests restoration immediately. [dd_config_revert_delay](#dd_config_revert_delay) and [dd_config_revert_on_disconnect](#dd_config_revert_on_disconnect) apply to standard display management.
+
 ### audio_sink
 
 <table>
@@ -754,6 +770,11 @@ Forward controller rumble events to clients. Enabled by default.
         <td>Description</td>
         <td colspan="2">
             The name of the audio sink used for audio loopback.
+            On Windows, choose an output that stays available when switching away from a TV.
+            HDMI audio may disappear with the TV output. A virtual sink can take priority when host playback is disabled.
+            If capture cannot initialize, the video stream can continue without sound. With audio streaming enabled, the
+            [TV profile](physical-display-switching.md#sound-and-controllers) remembers the three Windows output defaults
+            in memory and retries restoration for up to 15 seconds.
             @tip{To find the name of the audio sink follow these instructions.
             <br>
             <br>
@@ -910,6 +931,9 @@ Follow the default audio device when it changes. Enabled by default.
         <td>Description</td>
         <td colspan="2">
             Select the video card you want to stream.
+            On Windows, leave this blank for automatic selection. Virtual displays prefer a GPU matching a requested hardware encoder and use
+            [Windows high-performance GPU order](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_6/nf-dxgi1_6-idxgifactory6-enumadapterbygpupreference)
+            when available. The GPU can be headless. An exact adapter name takes priority over automatic selection.
             @tip{To find the appropriate values follow these instructions.
             <br>
             <br>
@@ -1452,7 +1476,11 @@ Use this display mode if the client provides none. The default is `1920x1080x60`
 
 ### headless_mode
 
-Request a virtual display for all applications. Requires a working SudoVDA installation. Disabled by default.
+Request a virtual display for all applications. Requires a working SoltstlanVDA or compatible SudoVDA driver. Disabled by default. The standard Windows package omits the virtual driver. The [private test installer](virtual-display-testing.md) asks separately for permission to install the driver and to use virtual desktops by default in a new configuration. Existing settings are preserved.
+The [TV and dummy plug profile](#tv-and-dummy-plug) takes priority while active.
+If a requested display cannot be created or identified, the host rejects the launch to avoid sharing the physical desktop.
+Leave this off to use the **Virtual Display** app on demand. The Windows home page shows driver status, the last render GPU
+request and the most recent encoder probe. During streaming it shows the actual capture GPU, display, encoder and codec.
 
 ### double_refreshrate
 

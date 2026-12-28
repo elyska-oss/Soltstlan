@@ -32,6 +32,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/logging.h"
+#include "src/physical_display.h"
 #include "src/platform/common.h"
 #include "src/video.h"
 
@@ -232,6 +233,9 @@ namespace platf::dxgi {
       // This will return false if the HDR state changes or for any number of other
       // display or GPU changes. We should reinit to examine the updated state of
       // the display subsystem. It is recommended to call this once per frame.
+      if (!physical_display::media_allowed()) {
+        return capture_e::error;
+      }
       if (!factory->IsCurrent()) {
         return platf::capture_e::reinit;
       }
@@ -493,6 +497,8 @@ namespace platf::dxgi {
           }
 
           if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
+            capture_display = to_utf8(desc.DeviceName);
+            capture_gpu = to_utf8(adapter_desc.Description);
             output = std::move(output_tmp);
 
             offset_x = desc.DesktopCoordinates.left;
@@ -994,17 +1000,22 @@ namespace platf {
    * @param hwdevice_type enables possible use of hardware encoder
    */
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    // Reject a changed path on both sides of DXGI/WGC acquisition. The same
+    // GDI name may be reused when Windows changes the active topology.
+    if (!physical_display::verify_capture(display_name)) {
+      return nullptr;
+    }
     if (config::video.capture == "ddx" || config::video.capture.empty()) {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (!disp->init(config, display_name) && physical_display::verify_capture(display_name)) {
           return disp;
         }
       } else if (hwdevice_type == mem_type_e::system) {
         auto disp = std::make_shared<dxgi::display_ddup_ram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (!disp->init(config, display_name) && physical_display::verify_capture(display_name)) {
           return disp;
         }
       }
@@ -1014,13 +1025,13 @@ namespace platf {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_wgc_vram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (!disp->init(config, display_name) && physical_display::verify_capture(display_name)) {
           return disp;
         }
       } else if (hwdevice_type == mem_type_e::system) {
         auto disp = std::make_shared<dxgi::display_wgc_ram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (!disp->init(config, display_name) && physical_display::verify_capture(display_name)) {
           return disp;
         }
       }
@@ -1051,8 +1062,9 @@ namespace platf {
       return {};
     }
 
-    dxgi::adapter_t adapter;
-    for (int x = 0; factory->EnumAdapters1(x, &adapter) != DXGI_ERROR_NOT_FOUND; ++x) {
+    for (UINT x = 0; ; ++x) {
+      dxgi::adapter_t adapter;
+      if (FAILED(factory->EnumAdapters1(x, &adapter))) break;
       DXGI_ADAPTER_DESC1 adapter_desc;
       adapter->GetDesc1(&adapter_desc);
 
@@ -1068,9 +1080,9 @@ namespace platf {
         << std::endl
         << "    ====== OUTPUT ======"sv << std::endl;
 
-      dxgi::output_t::pointer output_p {};
-      for (int y = 0; adapter->EnumOutputs(y, &output_p) != DXGI_ERROR_NOT_FOUND; ++y) {
-        dxgi::output_t output {output_p};
+      for (UINT y = 0; ; ++y) {
+        dxgi::output_t output;
+        if (FAILED(adapter->EnumOutputs(y, &output))) break;
 
         DXGI_OUTPUT_DESC desc;
         output->GetDesc(&desc);

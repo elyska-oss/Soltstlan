@@ -13,7 +13,9 @@
 #endif
 
 // standard includes
+#include <atomic>
 #include <optional>
+#include <thread>
 #include <unordered_map>
 
 // lib includes
@@ -43,7 +45,7 @@ namespace proc {
   using file_t = util::safe_ptr_v2<FILE, int, fclose>;
 
 #ifdef _WIN32
-  extern VDISPLAY::DRIVER_STATUS vDisplayDriverStatus;
+  extern std::atomic<VDISPLAY::DRIVER_STATUS> vDisplayDriverStatus;
 #endif
 
   typedef config::prep_cmd_t cmd_t;
@@ -120,6 +122,10 @@ namespace proc {
     }
 
     void launch_input_only();
+    void set_display_name(const std::string &name);
+
+    // Apply the active app's scale override once to a fresh launch or resume.
+    int scale_session(rtsp_stream::launch_session_t &session) const;
 
     int execute(const ctx_t& _app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
 
@@ -162,6 +168,9 @@ namespace proc {
     file_t _pipe;
     std::vector<cmd_t>::const_iterator _app_prep_it;
     std::vector<cmd_t>::const_iterator _app_prep_begin;
+#ifdef _WIN32
+    std::jthread _hdr_worker;
+#endif
   };
 
   boost::filesystem::path

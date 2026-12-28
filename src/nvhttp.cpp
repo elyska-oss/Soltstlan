@@ -29,6 +29,7 @@
 #include "globals.h"
 #include "httpcommon.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
@@ -1019,7 +1020,9 @@ namespace nvhttp {
 
     #ifdef _WIN32
       tree.put("root.VirtualDisplayCapable", true);
-      if (!!(named_cert_p->grant.current() & PERM::_all_actions)) {
+      if (physical_display::enabled()) {
+        tree.put("root.VirtualDisplayDriverReady", false);
+      } else if (!!(named_cert_p->grant.current() & PERM::_all_actions)) {
         tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK);
       } else {
         tree.put("root.VirtualDisplayDriverReady", true);
@@ -1187,6 +1190,11 @@ namespace nvhttp {
       for (size_t i = 0; i < app_list.size(); i++) {
         auto& app = app_list[i];
         auto appid = util::from_view(app.id);
+#ifdef _WIN32
+        if (physical_display::enabled() && (app.virtual_display || appid == proc::input_only_app_id)) {
+          continue;
+        }
+#endif
         if (should_hide_inactive_apps) {
           if (
             appid != current_appid
@@ -1236,6 +1244,31 @@ namespace nvhttp {
 
   }
 
+  // Both /launch of the running app and /resume can negotiate a new desktop.
+  // A second viewer must not move the display underneath the current owner.
+  bool prepare_resume(rtsp_stream::launch_session_t &session, bool first, pt::ptree &tree) {
+#ifdef _WIN32
+    if (physical_display::enabled()) {
+      proc::proc.scale_session(session);
+      if (!proc::proc.virtual_display && physical_display::prepare(session, !first)) {
+        if (!first) return true;
+        proc::proc.set_display_name(physical_display::capture_name());
+        if (!video::probe_encoders(proc::proc.display_name)) return true;
+        physical_display::finished();
+      }
+    } else
+#endif
+    {
+      if (!first || proc::proc.virtual_display) return true;
+      display_device::configure_display(config::video, session);
+      if (!video::probe_encoders()) return true;
+    }
+    tree.put("root.resume", 0);
+    tree.put("root.<xmlattr>.status_code", 503);
+    tree.put("root.<xmlattr>.status_message", "Cannot prepare the requested display or encoder. Check host display settings.");
+    return false;
+  }
+
   void launch(bool &host_audio, resp_https_t response, req_https_t request) {
     print_req<SunshineHTTPS>(request);
 
@@ -1282,6 +1315,15 @@ namespace nvhttp {
 
       return;
     }
+
+#ifdef _WIN32
+    if (physical_display::blocked() || (physical_display::enabled() && is_input_only)) {
+      tree.put("root.gamesession", 0);
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Remote launch unavailable under the current TV policy");
+      return;
+    }
+#endif
 
     if (!is_input_only) {
       if (terminate) {
@@ -1356,16 +1398,7 @@ namespace nvhttp {
           launch_session->input_only = true;
         }
 
-        if (no_active_sessions && !proc::proc.virtual_display) {
-          display_device::configure_display(config::video, *launch_session);
-          if (video::probe_encoders()) {
-            tree.put("root.resume", 0);
-            tree.put("root.<xmlattr>.status_code", 503);
-            tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-
-            return;
-          }
-        }
+        if (!prepare_resume(*launch_session, no_active_sessions, tree)) return;
       } else {
         const auto& apps = proc::proc.get_apps();
         auto app_iter = std::find_if(apps.begin(), apps.end(), [&appid_str, &appuuid_str](const auto _app) {
@@ -1402,6 +1435,14 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_code", 403);
       tree.put("root.<xmlattr>.status_message", "How did you get here?");
       tree.put("root.gamesession", 0);
+      return;
+    }
+
+    if (!rtsp_stream::launch_session_raise(launch_session)) {
+      tree.put("root.gamesession", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "Another RTSP handshake is pending");
+      return;
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1415,8 +1456,6 @@ namespace nvhttp {
       )
     );
     tree.put("root.gamesession", 1);
-
-    rtsp_stream::launch_session_raise(launch_session);
   }
 
   void resume(bool &host_audio, resp_https_t response, req_https_t request) {
@@ -1441,6 +1480,15 @@ namespace nvhttp {
 
       return;
     }
+
+#ifdef _WIN32
+    if (physical_display::blocked()) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Remote resume unavailable under the current TV policy");
+      return;
+    }
+#endif
 
     auto current_appid = proc::proc.running();
     if (current_appid == 0) {
@@ -1494,23 +1542,13 @@ namespace nvhttp {
       launch_session->input_only = true;
     }
 
-    if (no_active_sessions && !proc::proc.virtual_display) {
-      // We want to prepare display only if there are no active sessions
-      // and the current session isn't virtual display at the moment.
-      // This should be done before probing encoders as it could change the active displays.
-      display_device::configure_display(config::video, *launch_session);
+    if (!prepare_resume(*launch_session, no_active_sessions, tree)) return;
 
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (video::probe_encoders()) {
-        tree.put("root.resume", 0);
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-
-        return;
-      }
+    if (!rtsp_stream::launch_session_raise(launch_session)) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "Another RTSP handshake is pending");
+      return;
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1524,8 +1562,6 @@ namespace nvhttp {
       )
     );
     tree.put("root.resume", 1);
-
-    rtsp_stream::launch_session_raise(launch_session);
 
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
     system_tray::update_tray_client_connected(named_cert_p->name);
@@ -1555,6 +1591,15 @@ namespace nvhttp {
       return;
     }
 
+#ifdef _WIN32
+    if (physical_display::blocked()) {
+      tree.put("root.cancel", 0);
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "TV is locked for local play");
+      return;
+    }
+#endif
+
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
 
@@ -1565,6 +1610,12 @@ namespace nvhttp {
     }
 
     // The config needs to be reverted regardless of whether "proc::proc.terminate()" was called or not.
+#ifdef _WIN32
+    if (physical_display::enabled()) {
+      physical_display::finished();
+      return;
+    }
+#endif
     display_device::revert_configuration();
   }
 

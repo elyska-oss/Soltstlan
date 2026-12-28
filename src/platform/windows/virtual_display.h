@@ -20,8 +20,6 @@ namespace VDISPLAY {
 		WATCHDOG_FAILED      = -3
 	};
 
-	extern HANDLE SUDOVDA_DRIVER_HANDLE;
-
 	LONG getDeviceSettings(const wchar_t* deviceName, DEVMODEW& devMode);
 	LONG changeDisplaySettings(const wchar_t* deviceName, int width, int height, int refresh_rate);
 	LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, int refresh_rate, bool bApplyIsolated=false);	
@@ -34,7 +32,6 @@ namespace VDISPLAY {
 	bool isVDisplayDeviceAbsent();
 	DRIVER_STATUS openVDisplayDevice();
 	bool startPingThread(std::function<void()> failCb);
-	bool setRenderAdapterByName(const std::wstring& adapterName);
 	std::wstring createVirtualDisplay(
 		const char* s_client_uid,
 		const char* s_client_name,

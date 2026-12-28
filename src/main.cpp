@@ -3,6 +3,7 @@
  * @brief Definitions for the main entry point for Sunshine.
  */
 // standard includes
+#include <bit>
 #include <codecvt>
 #include <csignal>
 #include <fstream>
@@ -14,7 +15,9 @@
 #include "entry_handler.h"
 #include "globals.h"
 #include "httpcommon.h"
+#include "input.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "main.h"
 #include "nvhttp.h"
 #include "process.h"
@@ -332,6 +335,8 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
   // Terminate gracefully on Windows when console window is closed
   SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+  // Read the physical binding before app discovery can probe a busy VDA.
+  auto physical_guard = physical_display::init();
 #endif
 
   proc::refresh(config::stream.file_apps);
@@ -352,52 +357,39 @@ int main(int argc, char *argv[]) {
   reed_solomon_init();
   auto input_deinit_guard = input::init();
 
+#if !defined(_WIN32) || defined(SOLTSTLAN_ENABLE_VIGEM)
   if (input::probe_gamepads()) {
     BOOST_LOG(warning) << "No gamepad input is available"sv;
   }
+#endif
 
-  if (video::probe_encoders()) {
 #ifdef _WIN32
-    bool allow_probing = video::allow_encoder_probing();
-    // Create a temporary virtual display for encoder capability probing
-    if (proc::vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
-      std::string probe_uuid_str = PROBE_DISPLAY_UUID;
-      auto probe_uuid = uuid_util::uuid_t::parse(probe_uuid_str);
-      auto* probe_guid = (GUID*)(void*)&probe_uuid;
-
+  // A headless GPU may coexist with a working VM console on another adapter.
+  // Probe the same output a virtual session will use, without editing settings.
+  if (physical_display::enabled()) {
+    if (!display_device::enumerate_devices().empty() && video::allow_encoder_probing()) {
+      video::probe_encoders();
+    }
+  } else if (proc::vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
+    if (config::video.headless_mode || video::probe_encoders({}, true)) {
+      std::string probe_uuid = PROBE_DISPLAY_UUID;
+      const auto guid = std::bit_cast<GUID>(uuid_util::uuid_t::parse(probe_uuid));
       BOOST_LOG(info) << "Creating a temporary virtual display to probe for encoders..."sv;
-
-      if (!config::video.adapter_name.empty()) {
-        VDISPLAY::setRenderAdapterByName(platf::from_utf8(config::video.adapter_name));
-      }
-
-      VDISPLAY::createVirtualDisplay(
-        probe_uuid_str.c_str(),
-        "Probe",
-        800,
-        600,
-        60,
-        *probe_guid
-      );
-
-      std::this_thread::sleep_for(500ms);
-
-      // Probe again anyways
-      if (video::probe_encoders()) {
-        if (allow_probing) {
-          BOOST_LOG(error) << "Video failed to find working encoder: allow probing but failed"sv;
-        } else {
-          BOOST_LOG(error) << "Video failed to find working encoder even after attempted with a virtual display"sv;
+      auto display = VDISPLAY::createVirtualDisplay(probe_uuid.c_str(), "Probe", 800, 600, 60000, guid);
+      if (display.empty()) {
+        BOOST_LOG(fatal) << "Could not create the temporary virtual display for encoder probing."sv;
+      } else {
+        auto remove_probe = util::fail_guard([&]() { VDISPLAY::removeVirtualDisplay(guid); });
+        std::this_thread::sleep_for(500ms);
+        if (video::probe_encoders(platf::to_utf8(display))) {
+          BOOST_LOG(error) << "Failed to probe encoders on the temporary virtual display."sv;
         }
       }
-
-      VDISPLAY::removeVirtualDisplay(*probe_guid);
-    } else if (!allow_probing) {
-      BOOST_LOG(error) << "Video failed to find working encoder: probe failed and virtual display driver isn't initialized"sv;
     }
-#else
-    BOOST_LOG(error) << "Video failed to find working encoder: probing failed."sv;
+  } else
 #endif
+  if (video::probe_encoders()) {
+    BOOST_LOG(error) << "Video failed to find working encoder: probing failed."sv;
   }
 
   if (http::init()) {
@@ -463,6 +455,10 @@ int main(int argc, char *argv[]) {
   configThread.join();
   rtspThread.join();
 
+#ifdef _WIN32
+  physical_guard.reset();
+  input::stop_dispatch();
+#endif
   task_pool.stop();
   task_pool.join();
 

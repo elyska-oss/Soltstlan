@@ -1,5 +1,6 @@
 <script setup>
-import {ref, computed, inject} from 'vue'
+import {ref, inject} from 'vue'
+import {driverMessage} from '../../video-status'
 import {$tp} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
 import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
@@ -16,16 +17,6 @@ const props = defineProps([
   'vdisplay',
   'min_fps_factor',
 ])
-
-const sudovdaStatus = {
-  '1': 'Unknown',
-  '0': 'Ready',
-  '-1': 'Uninitialized',
-  '-2': 'Version Incompatible',
-  '-3': 'Watchdog Failed'
-}
-
-const currentDriverStatus = computed(() => sudovdaStatus[props.vdisplay])
 
 const config = ref(props.config)
 
@@ -143,6 +134,11 @@ const validateFallbackMode = (event) => {
       <div class="form-text">{{ $t('config.fallback_mode_desc') }}</div>
     </div>
 
+    <p v-if="platform === 'windows'">
+      <a href="./#physical-display">{{ $t('physical_display.title') }}</a>
+      · {{ $t('physical_display.intro') }}
+    </p>
+
     <!-- Headless Mode -->
     <Checkbox class="mb-3"
               id="headless_mode"
@@ -170,11 +166,9 @@ const validateFallbackMode = (event) => {
               v-if="platform === 'windows'"
     ></Checkbox>
 
-    <!-- SudoVDA Driver Status -->
-    <div class="alert" :class="[vdisplay ? 'alert-warning' : 'alert-success']" v-if="platform === 'windows'">
-      <i class="fa-solid fa-xl fa-circle-info"></i> SudoVDA Driver status: {{currentDriverStatus}}
+    <div class="alert" :class="Number(vdisplay) === 0 ? 'alert-success' : 'alert-warning'" v-if="platform === 'windows'">
+      <i class="fa-solid fa-xl fa-circle-info"></i> {{ $t('video_status.driver') }} · {{ $t(driverMessage(vdisplay)) }}
     </div>
-    <div class="form-text" v-if="platform === 'windows' && vdisplay">Please ensure SudoVDA driver is installed to the latest version and enabled properly.</div>
 
   </div>
 </template>

@@ -206,7 +206,7 @@
           <div id="appImagePathHelp" class="form-text">{{ $t('apps.image_desc') }}</div>
         </div>
         <!-- gamepad override -->
-        <div class="mb-3" v-if="platform !== 'macos'">
+        <div class="mb-3" v-if="platform === 'linux' || (platform === 'windows' && windowsGamepad)">
           <label for="gamepad" class="form-label">{{ $t('config.gamepad') }}</label>
           <select id="gamepad" class="form-select" v-model="editForm.gamepad">
             <option value="">{{ $t('_common.default_global') }}</option>
@@ -567,6 +567,7 @@
         coverFinderBusy: false,
         coverCandidates: [],
         platform: "",
+        windowsGamepad: false,
         currentApp: "",
         draggingApp: -1,
         hostName: "",
@@ -581,7 +582,10 @@
         credentials: 'include'
       })
         .then(r => r.json())
-        .then(r => this.platform = r.platform);
+        .then(r => {
+          this.platform = r.platform;
+          this.windowsGamepad = r.windowsGamepad === true;
+        });
     },
     methods: {
       onDragStart(e, idx) {

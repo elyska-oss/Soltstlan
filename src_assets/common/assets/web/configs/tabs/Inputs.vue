@@ -1,20 +1,23 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import PlatformLayout from '../../PlatformLayout.vue'
 import Checkbox from "../../Checkbox.vue";
 
 const props = defineProps([
   'platform',
+  'windowsGamepad',
   'config'
 ])
 
 const config = ref(props.config)
+const showGamepad = computed(() => props.platform !== 'windows' || props.windowsGamepad)
 </script>
 
 <template>
   <div id="input" class="config-page">
     <!-- Enable Gamepad Input -->
-    <Checkbox class="mb-3"
+    <p v-if="!showGamepad" class="text-body-secondary">{{ $t('config.gamepad_unavailable') }}</p>
+    <Checkbox v-else class="mb-3"
               id="controller"
               locale-prefix="config"
               v-model="config.controller"
@@ -22,7 +25,7 @@ const config = ref(props.config)
     ></Checkbox>
 
     <!-- Emulated Gamepad Type -->
-    <div class="mb-3" v-if="config.controller === 'enabled' && platform !== 'macos'">
+    <div class="mb-3" v-if="showGamepad && config.controller === 'enabled' && platform !== 'macos'">
       <label for="gamepad" class="form-label">{{ $t('config.gamepad') }}</label>
       <select id="gamepad" class="form-select" v-model="config.gamepad">
         <option value="auto">{{ $t('_common.auto') }}</option>
@@ -44,7 +47,7 @@ const config = ref(props.config)
     </div>
 
     <!-- Additional options based on gamepad type -->
-    <template v-if="config.controller === 'enabled'">
+    <template v-if="showGamepad && config.controller === 'enabled'">
       <template v-if="config.gamepad === 'ds4' || config.gamepad === 'ds5' || (config.gamepad === 'auto' && platform !== 'macos')">
         <div class="mb-3 accordion">
           <div class="accordion-item">
@@ -100,7 +103,7 @@ const config = ref(props.config)
     </template>
 
     <!-- Home/Guide Button Emulation Timeout -->
-    <div class="mb-3" v-if="config.controller === 'enabled'">
+    <div class="mb-3" v-if="showGamepad && config.controller === 'enabled'">
       <label for="back_button_timeout" class="form-label">{{ $t('config.back_button_timeout') }}</label>
       <input type="text" class="form-control" id="back_button_timeout" placeholder="-1"
              v-model="config.back_button_timeout" />

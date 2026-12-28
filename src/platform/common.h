@@ -464,6 +464,12 @@ namespace platf {
 
   class display_t {
   public:
+#ifdef _WIN32
+    // Report the DXGI device that actually initialized the capture backend.
+    std::string capture_gpu;
+    std::string capture_display;
+#endif
+
     /**
      * @brief Callback for when a new image is ready.
      * When display has a new image ready or a timeout occurs, this callback will be called with the image.

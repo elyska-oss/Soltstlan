@@ -9,10 +9,12 @@ extern "C" {
 }
 
 // standard includes
+#include <atomic>
 #include <bitset>
 #include <chrono>
 #include <cmath>
 #include <list>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -25,6 +27,7 @@ extern "C" {
 #include "input.h"
 #include "input_validation.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "platform/common.h"
 #include "thread_pool.h"
 #include "utility.h"
@@ -39,8 +42,6 @@ using namespace std::literals;
 namespace input {
 
   constexpr auto MAX_GAMEPADS = std::min((std::size_t) platf::MAX_GAMEPADS, sizeof(std::int16_t) * 8);
-#define DISABLE_LEFT_BUTTON_DELAY ((thread_pool_util::ThreadPool::task_id_t) 0x01)
-#define ENABLE_LEFT_BUTTON_DELAY nullptr
 
   constexpr auto VKEY_SHIFT = 0x10;
   constexpr auto VKEY_LSHIFT = 0xA0;
@@ -81,10 +82,6 @@ namespace input {
     return (key_press_id_t) vk << 8 | flags;
   }
 
-  uint16_t vk_from_kpid(key_press_id_t kpid) {
-    return kpid >> 8;
-  }
-
   uint8_t flags_from_kpid(key_press_id_t kpid) {
     return kpid & 0xFF;
   }
@@ -110,8 +107,16 @@ namespace input {
   }
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
-  static std::unordered_map<key_press_id_t, bool> key_press {};
-  static std::array<std::uint8_t, 5> mouse_press {};
+  // Release the key that was actually injected, even after a mapping change.
+  static std::unordered_map<key_press_id_t, uint16_t> key_press {};
+  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
+
+#ifdef _WIN32
+  // Serialize submission with shutdown, never hold this lock while waiting.
+  static std::mutex dispatch_mutex;
+  static bool dispatch_running {};
+  static thread_local bool on_input_worker {};
+#endif
 
   static platf::input_t platf_input;
   static std::bitset<platf::MAX_GAMEPADS> gamepadMask {};
@@ -187,7 +192,20 @@ namespace input {
 
     std::list<std::vector<uint8_t>> input_queue;
     std::mutex input_queue_lock;
+#ifdef _WIN32
+    const bool physical {physical_display::enabled()};
+    std::atomic_bool closed {};
+#endif
 
+    bool accepting() const {
+#ifdef _WIN32
+      return !closed && physical_display::media_allowed();
+#else
+      return true;
+#endif
+    }
+
+    bool delay_left_release {true};
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;
 
     input::touch_port_t touch_port;
@@ -208,6 +226,11 @@ namespace input {
     BOOST_LOG(debug) << "Apply Shortcut: 0x"sv << util::hex((std::uint8_t) keyCode).to_string_view();
 
     if (keyCode >= VK_F1 && keyCode <= VK_F13) {
+#ifdef _WIN32
+      if (physical_display::enabled()) {
+        return 1;
+      }
+#endif
       mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_F1);
       return 1;
     }
@@ -427,7 +450,7 @@ namespace input {
       return;
     }
 
-    input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
+    input->delay_left_release = false;
     platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
   }
 
@@ -502,9 +525,7 @@ namespace input {
       return;
     }
 
-    if (input->mouse_left_button_timeout == DISABLE_LEFT_BUTTON_DELAY) {
-      input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
-    }
+    input->delay_left_release = true;
 
     float x = util::endian::big(packet->x);
     float y = util::endian::big(packet->y);
@@ -543,6 +564,11 @@ namespace input {
 
     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
     auto button = util::endian::big(packet->button);
+#ifdef _WIN32
+    if (button < BUTTON_LEFT || button > BUTTON_X2) {
+      return;
+    }
+#endif
     if (button > 0 && button < mouse_press.size()) {
       if (mouse_press[button] != release) {
         // button state is already what we want
@@ -562,20 +588,19 @@ namespace input {
      *
      * Try to make sure BUTTON_RIGHT gets called before BUTTON_LEFT is released.
      *
-     * input->mouse_left_button_timeout can only be nullptr
-     * when the last mouse coordinates were absolute
+     * Keep the actual timer ID until it runs, even if a relative move arrives.
      */
-    if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
+    if (button == BUTTON_LEFT && !release && input->mouse_left_button_timeout) {
+      task_pool.cancel(input->mouse_left_button_timeout);
+      input->mouse_left_button_timeout = nullptr;
+    }
+    if (button == BUTTON_LEFT && release && input->delay_left_release) {
       auto f = [=]() {
-        auto left_released = mouse_press[BUTTON_LEFT];
-        if (left_released) {
-          // Already released left button
-          return;
-        }
-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
-
-        mouse_press[BUTTON_LEFT] = false;
         input->mouse_left_button_timeout = nullptr;
+        if (!mouse_press[BUTTON_LEFT]) {
+          // Always finish a pending button-up, even during a takeover.
+          platf::button_mouse(platf_input, BUTTON_LEFT, true);
+        }
       };
 
       input->mouse_left_button_timeout = task_pool.pushDelayed(std::move(f), 10ms).task_id;
@@ -584,7 +609,7 @@ namespace input {
     }
     if (
       button == BUTTON_RIGHT && !release &&
-      input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
+      input->mouse_left_button_timeout
     ) {
       platf::button_mouse(platf_input, BUTTON_RIGHT, false);
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
@@ -672,7 +697,7 @@ namespace input {
       }
     }
 
-    platf::keyboard_update(platf_input, map_keycode(key_code), release, flags);
+    platf::keyboard_update(platf_input, key_code, release, flags);
 
     if (!release) {
       // Raise any synthetic modifier keys we pressed
@@ -688,16 +713,47 @@ namespace input {
     }
   }
 
-  void repeat_key(uint16_t key_code, uint8_t flags, uint8_t synthetic_modifiers) {
-    // If key no longer pressed, stop repeating
-    if (!key_press[make_kpid(key_code, flags)]) {
-      key_press_repeat_id = nullptr;
-      return;
+#ifdef _WIN32
+  bool local_takeover_shortcut(uint16_t key_code, uint8_t synthetic_modifiers) {
+    if (!physical_display::takeover_key(key_code & 0xFF)) {
+      return false;
     }
 
-    send_key_and_modifiers(key_code, false, flags, synthetic_modifiers);
+    // Windows combines modifiers from all keyboards. Account for synthetic
+    // modifiers, remappings and held keys from other remote sessions.
+    int modifiers {};
+    if (synthetic_modifiers & MODIFIER_CTRL) {
+      modifiers |= input_t::CTRL;
+    }
+    if (synthetic_modifiers & MODIFIER_ALT) {
+      modifiers |= input_t::ALT;
+    }
+    if (synthetic_modifiers & MODIFIER_SHIFT) {
+      modifiers |= input_t::SHIFT;
+    }
+    for (const auto &[id, pressed] : key_press) {
+      update_shortcutFlags(&modifiers, pressed & 0xFF, false);
+    }
+    return modifiers == input_t::SHORTCUT;
+  }
+#endif
 
-    key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_period, key_code, flags, synthetic_modifiers).task_id;
+  void repeat_key(std::weak_ptr<input_t> owner, key_press_id_t id, uint8_t synthetic_modifiers) {
+    const auto input = owner.lock();
+    key_press_repeat_id = nullptr;
+    const auto held = key_press.find(id);
+    if (!input || !input->accepting() || held == key_press.end()) {
+      return;
+    }
+#ifdef _WIN32
+    if (local_takeover_shortcut(held->second, synthetic_modifiers)) {
+      return;
+    }
+#endif
+
+    send_key_and_modifiers(held->second, false, flags_from_kpid(id), synthetic_modifiers);
+
+    key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_period, owner, id, synthetic_modifiers).task_id;
   }
 
   void passthrough(std::shared_ptr<input_t> &input, PNV_KEYBOARD_PACKET packet) {
@@ -707,11 +763,23 @@ namespace input {
 
     auto release = util::endian::little(packet->header.magic) == KEY_UP_EVENT_MAGIC;
     auto keyCode = packet->keyCode & 0x00FF;
+    const auto id = make_kpid(keyCode, packet->flags);
+    const auto held = key_press.find(id);
+    if (release) {
+      if (held != key_press.end()) {
+        send_key_and_modifiers(held->second, true, packet->flags, 0);
+        update_shortcutFlags(&input->shortcutFlags, held->second, true);
+        key_press.erase(held);
+      }
+      return;
+    }
+    if (held != key_press.end()) {
+      return;
+    }
 
-    // Set synthetic modifier flags if the keyboard packet is requesting modifier
-    // keys that are not current pressed.
+    // Synthesize only the requested modifiers that are not already held.
     uint8_t synthetic_modifiers = 0;
-    if (!release && !is_modifier(keyCode)) {
+    if (!is_modifier(keyCode)) {
       if (!(input->shortcutFlags & input_t::SHIFT) && (packet->modifiers & MODIFIER_SHIFT)) {
         synthetic_modifiers |= MODIFIER_SHIFT;
       }
@@ -723,36 +791,27 @@ namespace input {
       }
     }
 
-    auto &pressed = key_press[make_kpid(keyCode, packet->flags)];
-    if (!pressed) {
-      if (!release) {
-        // A new key has been pressed down, we need to check for key combo's
-        // If a key-combo has been pressed down, don't pass it through
-        if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
-          return;
-        }
-
-        if (key_press_repeat_id) {
-          task_pool.cancel(key_press_repeat_id);
-        }
-
-        if (config::input.key_repeat_delay.count() > 0) {
-          key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_delay, keyCode, packet->flags, synthetic_modifiers).task_id;
-        }
-      } else {
-        // Already released
-        return;
-      }
-    } else if (!release) {
-      // Already pressed down key
+    const auto mapped = map_keycode(keyCode);
+#ifdef _WIN32
+    if (local_takeover_shortcut(mapped, synthetic_modifiers)) {
+      return;
+    }
+#endif
+    if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
       return;
     }
 
-    pressed = !release;
+    if (key_press_repeat_id) {
+      task_pool.cancel(key_press_repeat_id);
+      key_press_repeat_id = nullptr;
+    }
+    if (config::input.key_repeat_delay.count() > 0) {
+      key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_delay, std::weak_ptr {input}, id, synthetic_modifiers).task_id;
+    }
 
-    send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers);
-
-    update_shortcutFlags(&input->shortcutFlags, map_keycode(keyCode), release);
+    key_press.emplace(id, mapped);
+    send_key_and_modifiers(mapped, false, packet->flags, synthetic_modifiers);
+    update_shortcutFlags(&input->shortcutFlags, mapped, false);
   }
 
   /**
@@ -1088,6 +1147,8 @@ namespace input {
       gamepad.id = id;
     } else if (!(packet->activeGamepadMask & (1 << packet->controllerNumber)) && gamepad.id >= 0) {
       // If this is the final event for a gamepad being removed, free the gamepad and return.
+      task_pool.cancel(gamepad.back_timeout_id);
+      gamepad.back_timeout_id = nullptr;
       free_gamepad(platf_input, gamepad.id);
       gamepad.id = -1;
       return;
@@ -1139,6 +1200,10 @@ namespace input {
         if (config::input.back_button_timeout >= 0ms) {
           auto f = [input, controller = packet->controllerNumber]() {
             auto &gamepad = input->gamepads[controller];
+            gamepad.back_timeout_id = nullptr;
+            if (!input->accepting() || gamepad.id < 0) {
+              return;
+            }
 
             auto &state = gamepad.gamepad_state;
 
@@ -1157,8 +1222,6 @@ namespace input {
             // Release Home button
             state.buttonFlags &= ~platf::HOME;
             platf::gamepad_update(platf_input, gamepad.id, state);
-
-            gamepad.back_timeout_id = nullptr;
           };
 
           gamepad.back_timeout_id = task_pool.pushDelayed(std::move(f), config::input.back_button_timeout).task_id;
@@ -1460,6 +1523,9 @@ namespace input {
    * @param input The input context pointer.
    */
   void passthrough_next_message(std::shared_ptr<input_t> input, crypto::client_grant_t grant) {
+    if (!input->accepting()) {
+      return;
+    }
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
     std::vector<uint8_t> entry;
     PNV_INPUT_HEADER payload;
@@ -1500,7 +1566,7 @@ namespace input {
       }
     }
 
-    if (!grant.may_stream()) {
+    if (!input->accepting() || !grant.may_stream()) {
       return;
     }
 
@@ -1568,34 +1634,90 @@ namespace input {
 
     {
       std::lock_guard<std::mutex> lg(input->input_queue_lock);
+      if (!input->accepting()) {
+        return;
+      }
       input->input_queue.push_back(std::move(input_data));
     }
     task_pool.push(passthrough_next_message, input, grant);
   }
 
-  void reset(std::shared_ptr<input_t> &input) {
+  // Runs on the single input worker, alongside dispatch and delayed callbacks.
+  void release_input(const std::shared_ptr<input_t> &input) {
     task_pool.cancel(key_press_repeat_id);
-    task_pool.cancel(input->mouse_left_button_timeout);
-
-    // Ensure input is synchronous, by using the task_pool
-    task_pool.push([]() {
-      for (int x = 0; x < mouse_press.size(); ++x) {
-        if (mouse_press[x]) {
-          platf::button_mouse(platf_input, x, true);
-          mouse_press[x] = false;
+    key_press_repeat_id = nullptr;
+    if (input->mouse_left_button_timeout) {
+      task_pool.cancel(input->mouse_left_button_timeout);
+      input->mouse_left_button_timeout = nullptr;
+      // The logical button was released but its OS event was deferred.
+      mouse_press[BUTTON_LEFT] = true;
+    }
+    for (int button = BUTTON_LEFT; button < mouse_press.size(); ++button) {
+      if (mouse_press[button]) {
+        platf::button_mouse(platf_input, button, true);
+        mouse_press[button] = false;
+      }
+    }
+    for (const auto &[id, pressed] : key_press) {
+      send_key_and_modifiers(pressed, true, flags_from_kpid(id), 0);
+    }
+    key_press.clear();
+#ifdef _WIN32
+    if (input->physical) {
+      // Destroy synthetic devices on the worker that runs their raw-pointer
+      // repeat tasks. Its destructor cancels both touch and pen timers.
+      input->client_context.reset();
+      for (auto &gamepad : input->gamepads) {
+        if (gamepad.back_timeout_id) {
+          task_pool.cancel(gamepad.back_timeout_id);
+          gamepad.back_timeout_id = nullptr;
+        }
+        if (gamepad.id >= 0) {
+          free_gamepad(platf_input, gamepad.id);
+          gamepad.id = -1;
         }
       }
-
-      for (auto &kp : key_press) {
-        if (!kp.second) {
-          // already released
-          continue;
-        }
-        platf::keyboard_update(platf_input, vk_from_kpid(kp.first) & 0x00FF, true, flags_from_kpid(kp.first));
-        key_press[kp.first] = false;
-      }
-    });
+    }
+#endif
   }
+
+  void reset(std::shared_ptr<input_t> &input) {
+#ifdef _WIN32
+    if (input->physical) {
+      {
+        std::lock_guard lock {input->input_queue_lock};
+        if (input->closed.exchange(true)) {
+          return;
+        }
+        input->input_queue.clear();
+      }
+
+      // Session join must wait out any in-flight injection before the TV is
+      // exposed. Keep both locks out of the wait and never wait on ourselves.
+      std::future<void> released;
+      {
+        std::lock_guard lock {dispatch_mutex};
+        if (dispatch_running && !on_input_worker) {
+          released = task_pool.push(release_input, input);
+        }
+      }
+      if (released.valid()) {
+        released.get();
+      } else {
+        release_input(input);
+      }
+      return;
+    }
+#endif
+    task_pool.push(release_input, input);
+  }
+
+#ifdef _WIN32
+  void stop_dispatch() {
+    std::lock_guard lock {dispatch_mutex};
+    dispatch_running = false;
+  }
+#endif
 
   class deinit_t: public platf::deinit_t {
   public:
@@ -1606,6 +1728,11 @@ namespace input {
 
   [[nodiscard]] std::unique_ptr<platf::deinit_t> init() {
     platf_input = platf::input();
+#ifdef _WIN32
+    std::lock_guard lock {dispatch_mutex};
+    task_pool.push([]() { on_input_worker = true; });
+    dispatch_running = true;
+#endif
 
     return std::make_unique<deinit_t>();
   }
@@ -1628,7 +1755,11 @@ namespace input {
     );
 
     // Workaround to ensure new frames will be captured when a client connects
-    task_pool.pushDelayed([]() {
+    task_pool.pushDelayed([owner = std::weak_ptr {input}]() {
+      auto context = owner.lock();
+      if (!context || !context->accepting()) {
+        return;
+      }
       platf::move_mouse(platf_input, 1, 1);
       platf::move_mouse(platf_input, -1, -1);
     },

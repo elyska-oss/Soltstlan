@@ -99,7 +99,7 @@
             <div class="align-items-top d-flex flex-row justify-content-center">
               <div v-for="group in permissionGroups" class="d-flex flex-column mx-2">
                 <div class="mx-2">{{ group.name }}:</div>
-                <button v-for="perm in group.permissions" class="my-1 btn btn-sm" :disabled="isSuppressed(client.editPerm, perm.name, perm.suppressed_by)" :class="(isSuppressed(client.editPerm, perm.name, perm.suppressed_by) || checkPermission(client.editPerm, perm.name)) ? 'btn-success' : 'btn-outline-secondary'" @click="togglePermission(client, perm.name)">
+                <button v-for="perm in group.permissions.filter(availablePermission)" class="my-1 btn btn-sm" :disabled="isSuppressed(client.editPerm, perm.name, perm.suppressed_by)" :class="(isSuppressed(client.editPerm, perm.name, perm.suppressed_by) || checkPermission(client.editPerm, perm.name)) ? 'btn-success' : 'btn-outline-secondary'" @click="togglePermission(client, perm.name)">
                   {{ $t(`permissions.${perm.name}`) }}
                 </button>
               </div>
@@ -356,6 +356,7 @@
   const data = () => {
     return {
       platform: '',
+      windowsGamepad: false,
       editingHost: false,
       currentTab: location.hash || '#OTP',
       otp: '',
@@ -400,8 +401,8 @@
     methods: {
       switchTab(currentTab) {
         location.hash = currentTab;
-        const clients = this.clients;
-        Object.assign(this, data(), { clients });
+        const { clients, platform, windowsGamepad } = this;
+        Object.assign(this, data(), { clients, platform, windowsGamepad });
         hostInfoCache = null;
         clearTimeout(resetOTPTimeout);
       },
@@ -562,8 +563,13 @@
         client.editEnableLegacyOrdering = client.enable_legacy_ordering;
         client.editAlwaysUseVirtualDisplay = client.always_use_virtual_display;
       },
+      availablePermission(permission) {
+        return permission.name !== 'input_controller' || this.platform !== 'windows' || this.windowsGamepad;
+      },
       saveClient(client) {
-        const full = permissionMapping.launch | permissionMapping._all_inputs |
+        const inputs = this.platform === 'windows' && !this.windowsGamepad
+          ? permissionMapping._all_inputs & ~permissionMapping.input_controller : permissionMapping._all_inputs;
+        const full = permissionMapping.launch | inputs |
           permissionMapping.clipboard_set | permissionMapping.clipboard_read | permissionMapping.server_cmd;
         const grantFull = (client.editPerm & full) === full && (client.perm & full) !== full;
         if (grantFull && !window.confirm(this.i18n.t('pin.confirm_full_access'))) return;
@@ -720,6 +726,7 @@
           .then((response) => {
             if (response.status && response.named_certs && response.named_certs.length) {
               this.platform = response.platform
+              this.windowsGamepad = response.windowsGamepad === true
               this.clients = response.named_certs.map(({
                 name,
                 uuid,

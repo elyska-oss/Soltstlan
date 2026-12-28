@@ -1,8 +1,12 @@
 #include <windows.h>
+#include <atomic>
+#include <deque>
 #include <iostream>
 #include <vector>
 #include <setupapi.h>
 #include <initguid.h>
+#include <devguid.h>
+#include <devpkey.h>
 #include <combaseapi.h>
 #include <thread>
 
@@ -13,6 +17,10 @@
 #include <dxgi1_6.h>
 
 #include "virtual_display.h"
+#include "virtual_display_policy.h"
+#include "video_status.h"
+#include "misc.h"
+#include "../../config.h"
 
 using namespace SUDOVDA;
 
@@ -20,7 +28,7 @@ namespace VDISPLAY {
 // {dff7fd29-5b75-41d1-9731-b32a17a17104}
 // static const GUID DEFAULT_DISPLAY_GUID = { 0xdff7fd29, 0x5b75, 0x41d1, { 0x97, 0x31, 0xb3, 0x2a, 0x17, 0xa1, 0x71, 0x04 } };
 
-HANDLE SUDOVDA_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
+static std::atomic<HANDLE> SUDOVDA_DRIVER_HANDLE {INVALID_HANDLE_VALUE};
 
 // START ISOLATED DISPLAY DECLARATIONS
 struct positionwidthheight;
@@ -71,8 +79,6 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 
 	std::vector<DISPLAYCONFIG_PATH_INFO> pathArray(pathCount);
 	std::vector<DISPLAYCONFIG_MODE_INFO> modeArray(modeCount);
-	std::vector<struct positionwidthheight *> displayArray;
-	struct positionwidthheight *pCurrentElement;
 
 	if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, pathArray.data(), &modeCount, modeArray.data(), nullptr) != ERROR_SUCCESS) {
 		wprintf(L"[SUDOVDA] Failed to query display configuration.\n");
@@ -85,6 +91,10 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 
 	if (bApplyIsolated == true)
 	{
+		// Reordering uses pointers. Keep their owners stable across insertions
+		// and release all monitor records when this layout operation ends.
+		std::deque<positionwidthheight> records;
+		std::vector<positionwidthheight *> displayArray;
 		for (UINT32 i = 0; i < pathCount; i++) {
 			DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName = {};
 			sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
@@ -117,7 +127,7 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 
 						wprintf(L"[SUDOVDA] Current mode found: [%dx%dx%d]\n", sourceMode->width, sourceMode->height, targetInfo->refreshRate);
 
-						pCurrentElement = new (struct positionwidthheight);
+						auto *pCurrentElement = &records.emplace_back();
 
 						pCurrentElement->position.x = modeArray[j].sourceMode.position.x;
 						pCurrentElement->position.y = modeArray[j].sourceMode.position.y;
@@ -138,6 +148,9 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 			}
 		}
 
+		if (!bVirtualDisplayAlreadyAdded) {
+			return ERROR_DEVICE_NOT_CONNECTED;
+		}
 		sDisplayOutput = "";
 		sDisplayOutput += "Before: \n";
 		sDisplayOutput += printAllDisplays(displayArray);
@@ -149,7 +162,7 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 		sDisplayOutput += printAllDisplays(displayArray);
 
 		int iIndex;
-		int xdifference, ydifference = 0;
+		int xdifference = 0, ydifference = 0;
 		for (iIndex = 0; iIndex < displayArray.size(); iIndex += 1)
 		{
 
@@ -163,6 +176,9 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 				}
 		}
 
+		if (iIndex == displayArray.size()) {
+			return ERROR_DEVICE_NOT_CONNECTED;
+		}
 		// Set all of the OS Displays to their new locations; Do not change the primary
 		// Update the real vector for the system call
 		for (iIndex = 0; iIndex < displayArray.size(); iIndex += 1)
@@ -189,14 +205,6 @@ LONG changeDisplaySettings2(const wchar_t* deviceName, int width, int height, in
 			} else {
 				wprintf(L"[SUDOVDA] Display settings updated successfully.\n");
 			}
-		}
-		for (iIndex = 0; iIndex < displayArray.size(); iIndex += 1)
-		{
-			if (displayArray[iIndex] != nullptr)
-			{
-				delete displayArray[iIndex];
-			}
-			displayArray.clear();
 		}
 	}
 
@@ -383,43 +391,43 @@ bool setPrimaryDisplay(const wchar_t* primaryDeviceName) {
 	return true;
 }
 
-bool findDisplayIds(const wchar_t* displayName, LUID& adapterId, uint32_t& targetId) {
+static std::vector<DISPLAYCONFIG_PATH_INFO> activePaths() {
 	UINT32 pathCount;
 	UINT32 modeCount;
 	if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount)) {
-		return false;
+		return {};
 	}
 
 	std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
 	std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
 	if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr)) {
-		return false;
+		return {};
 	}
+	paths.resize(pathCount);
+	return paths;
+}
 
-	auto path = std::find_if(paths.begin(), paths.end(), [&displayName](DISPLAYCONFIG_PATH_INFO _path) {
-		DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo = _path.sourceInfo;
+static std::wstring sourceName(const DISPLAYCONFIG_PATH_SOURCE_INFO &source) {
+	DISPLAYCONFIG_SOURCE_DEVICE_NAME name {};
+	name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+	name.header.size = sizeof(name);
+	name.header.adapterId = source.adapterId;
+	name.header.id = source.id;
+	if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS) {
+		return {};
+	}
+	return name.viewGdiDeviceName;
+}
 
-		DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName = {};
-		sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-		sourceName.header.size = sizeof(sourceName);
-		sourceName.header.adapterId = sourceInfo.adapterId;
-		sourceName.header.id = sourceInfo.id;
-
-		if (DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS) {
-			return false;
+bool findDisplayIds(const wchar_t* displayName, LUID& adapterId, uint32_t& targetId) {
+	for (const auto &path : activePaths()) {
+		if (sourceName(path.sourceInfo) == displayName) {
+			adapterId = path.targetInfo.adapterId;
+			targetId = path.targetInfo.id;
+			return true;
 		}
-
-		return std::wstring_view(displayName) == sourceName.viewGdiDeviceName;
-	});
-
-	if (path == paths.end()) {
-		return false;
 	}
-
-	adapterId = path->sourceInfo.adapterId;
-	targetId = path->targetInfo.id;
-
-	return true;
+	return false;
 }
 
 bool getDisplayHDR(const LUID& adapterLuid, const wchar_t* displayName) {
@@ -550,13 +558,11 @@ bool setDisplayHDRByName(const wchar_t* displayName, bool enableAdvancedColor) {
 }
 
 void closeVDisplayDevice() {
-	if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-		return;
+	auto handle = SUDOVDA_DRIVER_HANDLE.exchange(INVALID_HANDLE_VALUE);
+	if (handle != INVALID_HANDLE_VALUE) {
+		CloseHandle(handle);
+		video_status.update([](auto &s) { s.virtual_display.clear(); });
 	}
-
-	CloseHandle(SUDOVDA_DRIVER_HANDLE);
-
-	SUDOVDA_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
 }
 
 bool isVDisplayDeviceAbsent() {
@@ -575,10 +581,57 @@ bool isVDisplayDeviceAbsent() {
 	return absent;
 }
 
+// Both drivers advertise the same interface GUID. Choose by hardware ID before
+// opening a handle so an installed Soltstlan adapter never controls a legacy one.
+static HANDLE openPreferredDevice() {
+	auto devices = SetupDiGetClassDevsW(&SUVDA_INTERFACE_GUID, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+	if (devices == INVALID_HANDLE_VALUE) {
+		return INVALID_HANDLE_VALUE;
+	}
+
+	std::vector<std::wstring> own, legacy;
+	SP_DEVICE_INTERFACE_DATA data {};
+	data.cbSize = sizeof(data);
+	for (DWORD i = 0; SetupDiEnumDeviceInterfaces(devices, nullptr, &SUVDA_INTERFACE_GUID, i, &data); ++i) {
+		DWORD size = 0;
+		SetupDiGetDeviceInterfaceDetailW(devices, &data, nullptr, 0, &size, nullptr);
+		if (size < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)) {
+			continue;
+		}
+		std::vector<BYTE> buffer(size);
+		auto detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(buffer.data());
+		detail->cbSize = sizeof(*detail);
+		SP_DEVINFO_DATA device {};
+		device.cbSize = sizeof(device);
+		if (!SetupDiGetDeviceInterfaceDetailW(devices, &data, detail, size, nullptr, &device)) {
+			continue;
+		}
+		wchar_t ids[1024] {};
+		DWORD type = 0;
+		const bool ours = SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_HARDWAREID, &type,
+			reinterpret_cast<BYTE *>(ids), sizeof(ids) - sizeof(wchar_t), nullptr) &&
+			type == REG_MULTI_SZ && _wcsicmp(ids, L"Root\\Soltstlan\\SoltstlanVDA") == 0;
+		(ours ? own : legacy).emplace_back(detail->DevicePath);
+	}
+	SetupDiDestroyDeviceInfoList(devices);
+
+	video_status.update([&](auto &s) {
+		s.driver = !own.empty() ? "SoltstlanVDA" : !legacy.empty() ? "SudoVDA" : "";
+	});
+	for (const auto &path : own.empty() ? legacy : own) {
+		auto handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			nullptr, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED | FILE_FLAG_WRITE_THROUGH, nullptr);
+		if (handle != INVALID_HANDLE_VALUE) {
+			return handle;
+		}
+	}
+	return INVALID_HANDLE_VALUE;
+}
+
 DRIVER_STATUS openVDisplayDevice() {
 	uint32_t retryInterval = 20;
 	while (true) {
-		SUDOVDA_DRIVER_HANDLE = OpenDevice(&SUVDA_INTERFACE_GUID);
+		SUDOVDA_DRIVER_HANDLE = openPreferredDevice();
 		if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
 			if (retryInterval > 320) {
 				printf("[SUDOVDA] Open device failed!\n");
@@ -626,7 +679,9 @@ bool startPingThread(std::function<void()> failCb) {
 						failCb();
 						return;
 					}
-				};
+				} else {
+					fail_count = 0;
+				}
 				Sleep(sleepInterval);
 			}
 		});
@@ -637,36 +692,68 @@ bool startPingThread(std::function<void()> failCb) {
 	return true;
 }
 
-bool setRenderAdapterByName(const std::wstring& adapterName) {
-	if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-		return false;
-	}
-
+static std::string selectRenderAdapter() {
 	Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-	if (!SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+		return {};
+	}
+
+	const auto configured = platf::from_utf8(config::video.adapter_name);
+	Microsoft::WRL::ComPtr<IDXGIFactory6> preferred;
+	factory.As(&preferred);
+	DXGI_ADAPTER_DESC1 selected {};
+	int priority = 0;
+	for (UINT i = 0; ; ++i) {
+		Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+		const auto hr = preferred ?
+			preferred->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) :
+			factory->EnumAdapters1(i, &adapter);
+		if (FAILED(hr)) {
+			break;
+		}
+		DXGI_ADAPTER_DESC1 desc {};
+		if (FAILED(adapter->GetDesc1(&desc))) {
+			continue;
+		}
+		const int rank = adapterPriority(desc.Description, desc.VendorId,
+			desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE), configured, config::video.encoder);
+		if (rank > priority) {
+			priority = rank;
+			selected = desc;
+		}
+	}
+	if (priority && SetRenderAdapter(SUDOVDA_DRIVER_HANDLE, selected.AdapterLuid)) {
+		return platf::to_utf8(selected.Description);
+	}
+	return {};
+}
+
+// The driver uses the requested GUID as IDDCX_MONITOR_INFO::MonitorContainerId.
+// A disconnected monitor may have a persistent device node. Check present nodes only.
+static bool monitorGuidAvailable(const GUID &guid) {
+	auto devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_MONITOR, nullptr, nullptr, DIGCF_PRESENT);
+	if (devices == INVALID_HANDLE_VALUE) {
 		return false;
 	}
 
-	Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-	DXGI_ADAPTER_DESC desc;
-	int i = 0;
-	while (SUCCEEDED(factory->EnumAdapters(i, &adapter))) {
-		i += 1;
-
-		if (!SUCCEEDED(adapter->GetDesc(&desc))) {
-			continue;
+	SP_DEVINFO_DATA device {};
+	device.cbSize = sizeof(device);
+	bool available = false;
+	for (DWORD i = 0; ; ++i) {
+		if (!SetupDiEnumDeviceInfo(devices, i, &device)) {
+			available = GetLastError() == ERROR_NO_MORE_ITEMS;
+			break;
 		}
-
-		if (std::wstring_view(desc.Description) != adapterName) {
-			continue;
-		}
-
-		if (SetRenderAdapter(SUDOVDA_DRIVER_HANDLE, desc.AdapterLuid)) {
-			return true;
+		GUID container {};
+		DEVPROPTYPE type {};
+		if (!SetupDiGetDevicePropertyW(devices, &device, &DEVPKEY_Device_ContainerId, &type,
+			reinterpret_cast<BYTE *>(&container), sizeof(container), nullptr, 0) ||
+			type != DEVPROP_TYPE_GUID || IsEqualGUID(container, guid)) {
+			break;
 		}
 	}
-
-	return false;
+	SetupDiDestroyDeviceInfoList(devices);
+	return available;
 }
 
 std::wstring createVirtualDisplay(
@@ -681,27 +768,51 @@ std::wstring createVirtualDisplay(
 		return std::wstring();
 	}
 
-	VIRTUAL_DISPLAY_ADD_OUT output;
-	if (!AddVirtualDisplay(SUDOVDA_DRIVER_HANDLE, width, height, fps, guid, s_client_name, s_client_uid, output)) {
-		printf("[SUDOVDA] Failed to add virtual display.\n");
-		return std::wstring();
-	}
-
-	uint32_t retryInterval = 20;
-	wchar_t deviceName[CCHDEVICENAME]{};
-	while (!GetAddedDisplayName(output, deviceName)) {
-		Sleep(retryInterval);
-		if (retryInterval > 320) {
-			printf("[SUDOVDA] Cannot get name for newly added virtual display!\n");
-			return std::wstring();
+	const auto handle = SUDOVDA_DRIVER_HANDLE.load();
+	VIRTUAL_DISPLAY_ADD_OUT output {};
+	bool adapter_error = false;
+	auto add = [&] {
+		auto gpu = selectRenderAdapter();
+		video_status.update([&](auto &s) {
+			s.render_gpu = gpu;
+			s.diagnostic = gpu.empty() ? "adapter_unavailable" : "";
+		});
+		adapter_error = gpu.empty() && !config::video.adapter_name.empty();
+		return !adapter_error && AddVirtualDisplay(handle, width, height, fps, guid, s_client_name, s_client_uid, output);
+	};
+	const bool added = addWithRollback(
+		[&] { return handle != INVALID_HANDLE_VALUE && handle == SUDOVDA_DRIVER_HANDLE.load() && monitorGuidAvailable(guid); },
+		add,
+		[&] {
+			if (!adapter_error) {
+				RemoveVirtualDisplay(handle, guid);
+			}
+		});
+	if (!added) {
+		if (!adapter_error) {
+			video_status.update([](auto &s) { s.diagnostic = "create_failed"; });
 		}
-		retryInterval *= 2;
+		printf("[SUDOVDA] Failed to add virtual display.\n");
+		return {};
 	}
 
-	wprintf(L"[SUDOVDA] Virtual display added successfully: %ls\n", deviceName);
-	printf("[SUDOVDA] Configuration: W: %d, H: %d, FPS: %d\n", width, height, fps);
-
-	return std::wstring(deviceName);
+	for (DWORD delay = 20; ; delay *= 2) {
+		for (const auto &path : activePaths()) {
+			if (matchesTarget(path.targetInfo, output)) {
+				const auto name = sourceName(path.sourceInfo);
+				if (!name.empty()) {
+					video_status.update([&](auto &s) { s.virtual_display = platf::to_utf8(name); });
+					return name;
+				}
+			}
+		}
+		if (delay > 1280) {
+			video_status.update([](auto &s) { s.diagnostic = "mapping_failed"; });
+			removeVirtualDisplay(guid);
+			return {};
+		}
+		Sleep(delay);
+	}
 }
 
 bool removeVirtualDisplay(const GUID& guid) {
@@ -710,9 +821,11 @@ bool removeVirtualDisplay(const GUID& guid) {
 	}
 
 	if (RemoveVirtualDisplay(SUDOVDA_DRIVER_HANDLE, guid)) {
+		video_status.update([](auto &s) { s.virtual_display.clear(); });
 		printf("[SUDOVDA] Virtual display removed successfully.\n");
 		return true;
 	} else {
+		video_status.update([](auto &s) { s.diagnostic = "remove_failed"; });
 		return false;
 	}
 }

@@ -249,7 +249,23 @@ namespace platf {
   }
 
   HDESK syncThreadDesktop() {
-    auto hDesk = OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
+    // CloseDesktop fails while a thread is using that handle. Remember only
+    // handles we opened, and switch away before releasing each one. Windows
+    // owns the initial GetThreadDesktop handle.
+    struct desktop_binding_t {
+      HDESK original = GetThreadDesktop(GetCurrentThreadId());
+      HDESK owned = nullptr;
+
+      ~desktop_binding_t() {
+        if (owned) {
+          SetThreadDesktop(original);
+          CloseDesktop(owned);
+        }
+      }
+    };
+    thread_local desktop_binding_t binding;
+    const auto current = GetThreadDesktop(GetCurrentThreadId());
+    const auto hDesk = OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
     if (!hDesk) {
       auto err = GetLastError();
       BOOST_LOG(error) << "Failed to Open Input Desktop [0x"sv << util::hex(err).to_string_view() << ']';
@@ -257,13 +273,24 @@ namespace platf {
       return nullptr;
     }
 
+    // Both desktops are on the process window station. Keep the borrowed
+    // handle when probing the same desktop repeatedly.
+    wchar_t current_name[256] {}, input_name[256] {};
+    DWORD size {};
+    if (current && GetUserObjectInformationW(current, UOI_NAME, current_name, sizeof(current_name), &size) &&
+        GetUserObjectInformationW(hDesk, UOI_NAME, input_name, sizeof(input_name), &size) &&
+        current_name[0] && _wcsicmp(current_name, input_name) == 0) {
+      CloseDesktop(hDesk);
+      return current;
+    }
     if (!SetThreadDesktop(hDesk)) {
       auto err = GetLastError();
+      CloseDesktop(hDesk);
       BOOST_LOG(error) << "Failed to sync desktop to thread [0x"sv << util::hex(err).to_string_view() << ']';
+      return nullptr;
     }
-
-    CloseDesktop(hDesk);
-
+    if (binding.owned) CloseDesktop(binding.owned);
+    binding.owned = hDesk;
     return hDesk;
   }
 

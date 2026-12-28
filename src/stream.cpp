@@ -27,6 +27,7 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "network.h"
 #include "platform/common.h"
 #include "process.h"
@@ -422,6 +423,8 @@ namespace stream {
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
     safe::signal_t controlEnd;
+    std::atomic_bool notify_termination {};
+    std::chrono::steady_clock::time_point termination_deadline {};  // Control thread only.
 
     std::atomic<session::state_e> state;
   };
@@ -593,6 +596,7 @@ namespace stream {
         case ENET_EVENT_TYPE_RECEIVE:
           {
             net::packet_t packet {event.packet};
+            if (session->state == session::state_e::STOPPING) break;
 
             const auto type = control_type({packet->data, packet->dataLength});
             if (!type) {
@@ -930,6 +934,25 @@ namespace stream {
     return 0;
   }
 
+  // Only the control thread may queue a termination packet or retire its peer.
+  // enet_peer_disconnect_now discards queued data, so flush before disconnecting.
+  bool notify_client_exit(control_server_t &server, session_t &session) {
+    if (!session.control.peer || session.control.peer->state != ENET_PEER_STATE_CONNECTED) return false;
+    control_terminate_t plaintext {};
+    plaintext.header.type = packetTypes[IDX_TERMINATION];
+    plaintext.header.payloadLength = sizeof(plaintext.ec);
+    plaintext.ec = util::endian::big<std::uint32_t>(0x80030023);  // Graceful termination.
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+    auto payload = encode_control(&session, util::view(plaintext), encrypted_payload);
+    if (payload.empty() || server.send(payload, session.control.peer)) {
+      BOOST_LOG(warning) << "Couldn't send termination code to the client"sv;
+      return false;
+    }
+    server.flush();
+    return true;
+  }
+
   void controlBroadcastThread(control_server_t *server) {
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
@@ -1158,6 +1181,21 @@ namespace stream {
           }
 
           if (session->state.load(std::memory_order_acquire) == session::state_e::STOPPING) {
+            // Moonlight disconnects after reading the termination message.
+            // An immediate ENet reset can overtake that reliable packet.
+            // Keep servicing ACKs without accepting more input or video.
+            if (session->notify_termination && session->control.peer &&
+                session->control.peer->state == ENET_PEER_STATE_CONNECTED) {
+              auto &deadline = session->termination_deadline;
+              if (deadline == std::chrono::steady_clock::time_point {} && notify_client_exit(*server, *session)) {
+                deadline = now + 400ms;
+              }
+              if (now < deadline) {
+                has_session_awaiting_peer = true;
+                ++pos;
+                continue;
+              }
+            }
             pos = server->_sessions->erase(pos);
 
             if (session->control.peer) {
@@ -1208,36 +1246,17 @@ namespace stream {
     }
 
     // Let all remaining connections know the server is shutting down
-    // reason: graceful termination
-    std::uint32_t reason = 0x80030023;
-
-    control_terminate_t plaintext;
-    plaintext.header.type = packetTypes[IDX_TERMINATION];
-    plaintext.header.payloadLength = sizeof(plaintext.ec);
-    plaintext.ec = util::endian::big<uint32_t>(reason);
-
-    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-      encrypted_payload;
-
     auto lg = server->_sessions.lock();
     for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
       auto session = *pos;
 
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session->control.peer) {
-        auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
-
-        if (server->send(payload, session->control.peer)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
+      if (session->termination_deadline == std::chrono::steady_clock::time_point {}) {
+        notify_client_exit(*server, *session);
       }
 
       session->shutdown_event->raise(true);
       session->controlEnd.raise(true);
     }
-
-    server->flush();
   }
 
   void recvThread(broadcast_ctx_t &ctx) {
@@ -1981,36 +2000,8 @@ namespace stream {
     }
 
     void graceful_stop(session_t& session) {
-      while_starting_do_nothing(session.state);
-      auto expected = state_e::RUNNING;
-      auto already_stopping = !session.state.compare_exchange_strong(expected, state_e::STOPPING);
-      if (already_stopping) {
-        return;
-      }
-
-      // reason: graceful termination
-      std::uint32_t reason = 0x80030023;
-
-      control_terminate_t plaintext;
-      plaintext.header.type = packetTypes[IDX_TERMINATION];
-      plaintext.header.payloadLength = sizeof(plaintext.ec);
-      plaintext.ec = util::endian::big<uint32_t>(reason);
-
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session.control.peer) {
-        std::array<std::uint8_t,
-          sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-          encrypted_payload;
-        auto payload = stream::encode_control(&session, util::view(plaintext), encrypted_payload);
-
-        if (send(session, payload)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session.control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
-      }
-
-      session.shutdown_event->raise(true);
-      session.controlEnd.raise(true);
+      session.notify_termination = true;
+      stop(session);
     }
 
     void join(session_t &session) {
@@ -2067,6 +2058,11 @@ namespace stream {
           revert_display_config = true;
         }
 
+#ifdef _WIN32
+        if (physical_display::enabled()) {
+          physical_display::disconnected();
+        } else
+#endif
         if (revert_display_config) {
           display_device::revert_configuration();
         }

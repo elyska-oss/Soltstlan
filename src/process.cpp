@@ -8,7 +8,10 @@
  #define BOOST_PROCESS_VERSION 1
 #endif
 // standard includes
+#include <condition_variable>
 #include <filesystem>
+#include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -29,6 +32,7 @@
 #include "display_device.h"
 #include "file_handler.h"
 #include "logging.h"
+#include "physical_display.h"
 #include "platform/common.h"
 #include "process.h"
 #include "httpcommon.h"
@@ -52,6 +56,13 @@ namespace proc {
   using namespace std::literals;
   namespace pt = boost::property_tree;
 
+#ifdef _WIN32
+  namespace {
+    std::mutex hdr_mutex;
+    std::condition_variable_any hdr_wakeup;
+  }
+#endif
+
   proc_t proc;
 
   int input_only_app_id = -1;
@@ -60,11 +71,11 @@ namespace proc {
   std::string terminate_app_id_str;
 
 #ifdef _WIN32
-  VDISPLAY::DRIVER_STATUS vDisplayDriverStatus = VDISPLAY::DRIVER_STATUS::UNKNOWN;
+  std::atomic<VDISPLAY::DRIVER_STATUS> vDisplayDriverStatus {VDISPLAY::DRIVER_STATUS::UNKNOWN};
 
   void onVDisplayWatchdogFailed() {
-    vDisplayDriverStatus = VDISPLAY::DRIVER_STATUS::WATCHDOG_FAILED;
     VDISPLAY::closeVDisplayDevice();
+    vDisplayDriverStatus = VDISPLAY::DRIVER_STATUS::WATCHDOG_FAILED;
   }
 
   void initVDisplayDriver() {
@@ -176,7 +187,46 @@ namespace proc {
 #endif
   }
 
-  int proc_t::execute(const ctx_t& app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  void proc_t::set_display_name(const std::string &name) {
+#ifdef _WIN32
+    std::lock_guard lock {hdr_mutex};
+#endif
+    display_name = name;
+#ifdef _WIN32
+    hdr_wakeup.notify_all();
+#endif
+  }
+
+  int proc_t::scale_session(rtsp_stream::launch_session_t &session) const {
+    const int factor = _app.scale_factor == 100 ? static_cast<int>(session.scale_factor) : _app.scale_factor;
+    const auto scale = [factor](int dimension) {
+      if (factor == 100) return dimension;
+      // Keep scaled render sizes even for the encoder. Widen before multiplying
+      // since both the requested size and the scale can come from the client.
+      const auto pixels = static_cast<std::int64_t>(dimension) * factor / 100;
+      return dimension > 0 && factor > 0 && pixels <= std::numeric_limits<int>::max() ?
+               static_cast<int>(pixels) & ~1 : 0;
+    };
+    session.width = scale(session.width ? session.width : 1920);
+    session.height = scale(session.height ? session.height : 1080);
+    return factor;
+  }
+
+  int proc_t::execute(const ctx_t& selected, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    // session_count() may reap the last stopped viewer and refresh _apps,
+    // invalidating the caller's reference to the selected app.
+    auto app = selected;
+#ifdef _WIN32
+    const bool physical = physical_display::enabled();
+    // A management-page launch can also reach execute(). Check the lock before
+    // terminating the local game or moving a desktop used by active viewers.
+    if (physical && (physical_display::blocked() || app.virtual_display || launch_session->virtual_display ||
+                     launch_session->input_only || rtsp_stream::session_count() != 0)) {
+      return 503;
+    }
+#else
+    constexpr bool physical = false;
+#endif
     if (_app_id == input_only_app_id) {
       terminate(false, false);
       std::this_thread::sleep_for(1s);
@@ -185,35 +235,17 @@ namespace proc {
       terminate(false, false);
     }
 
-    _app = app;
-    _app_id = util::from_view(app.id);
-    _app_name = app.name;
+    _app = std::move(app);
+    _app_prep_begin = std::begin(_app.prep_cmds);
+    _app_prep_it = _app_prep_begin;
+    _app_id = util::from_view(_app.id);
+    _app_name = _app.name;
     _launch_session = launch_session;
-    allow_client_commands = app.allow_client_commands;
+    allow_client_commands = _app.allow_client_commands;
 
-    uint32_t client_width = launch_session->width ? launch_session->width : 1920;
-    uint32_t client_height = launch_session->height ? launch_session->height : 1080;
-
-    uint32_t render_width = client_width;
-    uint32_t render_height = client_height;
-
-    int scale_factor = launch_session->scale_factor;
-    if (_app.scale_factor != 100) {
-      scale_factor = _app.scale_factor;
-    }
-
-    if (scale_factor != 100) {
-      render_width *= ((float)scale_factor / 100);
-      render_height *= ((float)scale_factor / 100);
-
-      // Chop the last bit to ensure the scaled resolution is even numbered
-      // Most odd resolutions won't work well
-      render_width &= ~1;
-      render_height &= ~1;
-    }
-
-    launch_session->width = render_width;
-    launch_session->height = render_height;
+    const auto scale_factor = scale_session(*launch_session);
+    const auto render_width = launch_session->width;
+    const auto render_height = launch_session->height;
 
     this->initial_display = config::video.output_name;
     // Executed when returning from function
@@ -221,21 +253,29 @@ namespace proc {
       // Restore to user defined output name
       config::video.output_name = this->initial_display;
       terminate();
-      display_device::revert_configuration();
+      // Only the physical router owns the TV rollback in managed mode.
+      if (!physical) display_device::revert_configuration();
     });
 
-    if (!app.gamepad.empty()) {
+#if !defined(_WIN32) || defined(SOLTSTLAN_ENABLE_VIGEM)
+    if (!_app.gamepad.empty()) {
       _saved_input_config = std::make_shared<config::input_t>(config::input);
-      if (app.gamepad == "disabled") {
+      if (_app.gamepad == "disabled") {
         config::input.controller = false;
       } else {
         config::input.controller = true;
-        config::input.gamepad = app.gamepad;
+        config::input.gamepad = _app.gamepad;
       }
     }
 
+#endif
 #ifdef _WIN32
-    if (
+    if (physical) {
+      if (!physical_display::prepare(*launch_session, false)) {
+        return 503;
+      }
+      set_display_name(physical_display::capture_name());
+    } else if (
       config::video.headless_mode        // Headless mode
       || launch_session->virtual_display // User requested virtual display
       || _app.virtual_display            // App is configured to use virtual display
@@ -247,11 +287,6 @@ namespace proc {
       }
 
       if (vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
-        // Try set the render adapter matching the capture adapter if user has specified one
-        if (!config::video.adapter_name.empty()) {
-          VDISPLAY::setRenderAdapterByName(platf::from_utf8(config::video.adapter_name));
-        }
-
         std::string device_name;
         std::string device_uuid_str;
         uuid_util::uuid_t device_uuid;
@@ -298,10 +333,7 @@ namespace proc {
           launch_session->display_guid
         );
 
-        // No matter we get the display name or not, the virtual display might still be created.
-        // We need to track it properly to remove the display when the session terminates.
-        launch_session->virtual_display = true;
-
+        launch_session->virtual_display = !vdisplayName.empty();
         if (!vdisplayName.empty()) {
           BOOST_LOG(info) << "Virtual Display created at " << vdisplayName;
 
@@ -319,23 +351,26 @@ namespace proc {
 
           // Set virtual_display to true when everything went fine
           this->virtual_display = true;
-          this->display_name = platf::to_utf8(vdisplayName);
+          set_display_name(platf::to_utf8(vdisplayName));
 
-          // When using virtual display, we don't care which display user configured to use.
-          // So we always set output_name to the newly created virtual display as a workaround for
-          // empty name when probing graphics cards.
-
+          // Display configuration takes a device ID. DXGI probing and capture
+          // take the GDI name directly, even before the ID becomes available.
           config::video.output_name = display_device::map_display_name(this->display_name);
         } else {
-          BOOST_LOG(warning) << "Virtual Display creation failed, or cannot get created display name in time!";
+          BOOST_LOG(error) << "Unable to create or identify the requested virtual display.";
+          return 503;
         }
       } else {
-        // Driver isn't working so we don't need to track virtual display.
         launch_session->virtual_display = false;
+        BOOST_LOG(error) << "The requested virtual display driver is unavailable.";
+        return 503;
       }
     }
 
-    display_device::configure_display(config::video, *launch_session);
+    // An empty device ID would apply display settings to the primary monitor.
+    if (!physical && (!this->virtual_display || !config::video.output_name.empty())) {
+      display_device::configure_display(config::video, *launch_session);
+    }
 
     // We should not preserve display state when using virtual display.
     // It is already handled by Windows properly.
@@ -353,8 +388,8 @@ namespace proc {
     // encoder matches the active GPU (which could have changed
     // due to hotplugging, driver crash, primary monitor change,
     // or any number of other factors).
-    if (rtsp_stream::session_count() == 0 && video::probe_encoders()) {
-      if (config::video.ignore_encoder_probe_failure) {
+    if (rtsp_stream::session_count() == 0 && video::probe_encoders(this->display_name)) {
+      if (!physical && config::video.ignore_encoder_probe_failure) {
         BOOST_LOG(warning) << "Encoder probe failed, but continuing due to user configuration.";
       } else {
         return 503;
@@ -429,9 +464,6 @@ namespace proc {
     }
 
     std::error_code ec;
-    _app_prep_begin = std::begin(_app.prep_cmds);
-    _app_prep_it = _app_prep_begin;
-
     for (; _app_prep_it != std::end(_app.prep_cmds); ++_app_prep_it) {
       auto &cmd = *_app_prep_it;
 
@@ -497,59 +529,59 @@ namespace proc {
     _app_launch_time = std::chrono::steady_clock::now();
 
   #ifdef _WIN32
-    auto resetHDRThread = std::thread([this, enable_hdr = launch_session->enable_hdr]{
-      // Windows doesn't seem to be able to set HDR correctly when a display is just connected / changed resolution,
-      // so we have tooggle HDR for the virtual display manually after a delay.
-      auto retryInterval = 200ms;
-      while (is_changing_settings_going_to_fail()) {
-        if (retryInterval > 2s) {
-          BOOST_LOG(warning) << "Restoring HDR settings failed due to retry timeout!";
+    // The physical router applies HDR synchronously to its verified target.
+    // A delayed toggle by GDI name could otherwise modify the returning TV.
+    if (!physical) {
+      _hdr_worker = std::jthread([this, enable_hdr = launch_session->enable_hdr](std::stop_token stop) {
+        // Wait for Windows to finish configuring the output and for capture
+        // to report its actual name. Termination interrupts both waits.
+        std::unique_lock lock {hdr_mutex};
+        auto retryInterval = 200ms;
+        while (!stop.stop_requested() && is_changing_settings_going_to_fail()) {
+          if (retryInterval > 2s) {
+            BOOST_LOG(warning) << "Restoring HDR settings failed due to retry timeout!";
+            return;
+          }
+          hdr_wakeup.wait_for(lock, stop, retryInterval, [] { return false; });
+          retryInterval *= 2;
+        }
+
+        if (!hdr_wakeup.wait_for(lock, stop, 3s, [this] { return !display_name.empty(); })) {
+          if (!stop.stop_requested()) {
+            BOOST_LOG(warning) << "Not getting current display in time! HDR will not be toggled.";
+          }
           return;
         }
-        std::this_thread::sleep_for(retryInterval);
-        retryInterval *= 2;
-      }
 
-      retryInterval = 200ms;
-      while (this->display_name.empty()) {
-        if (retryInterval > 2s) {
-          BOOST_LOG(warning) << "Not getting current display in time! HDR will not be toggled.";
-          return;
-        }
-        std::this_thread::sleep_for(retryInterval);
-        retryInterval *= 2;
-      }
+        const auto currentDisplay = display_name;
+        lock.unlock();
+        if (stop.stop_requested() || physical_display::enabled()) return;
+        auto currentDisplayW = platf::from_utf8(currentDisplay);
 
-      // We should have got the actual streaming display by now
-      std::string currentDisplay = this->display_name;
-      auto currentDisplayW = platf::from_utf8(currentDisplay);
+        initial_hdr = VDISPLAY::getDisplayHDRByName(currentDisplayW.c_str());
 
-      initial_hdr = VDISPLAY::getDisplayHDRByName(currentDisplayW.c_str());
+        if (config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::automatic) {
+          mode_changed_display = currentDisplay;
 
-      if (config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::automatic) {
-        mode_changed_display = currentDisplay;
+          // The Windows HDR workaround starts by disabling HDR.
+          VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), false);
 
-        // Try turn off HDR whatever
-        // As we always have to apply the workaround by turining off HDR first
-        VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), false);
-
-        if (enable_hdr) {
-          if (VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), true)) {
-            BOOST_LOG(info) << "HDR enabled for display " << currentDisplay;
+          if (enable_hdr) {
+            if (VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), true)) {
+              BOOST_LOG(info) << "HDR enabled for display " << currentDisplay;
+            } else {
+              BOOST_LOG(info) << "HDR enable failed for display " << currentDisplay;
+            }
+          }
+        } else if (initial_hdr) {
+          if (VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), false) && VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), true)) {
+            BOOST_LOG(info) << "HDR toggled successfully for display " << currentDisplay;
           } else {
-            BOOST_LOG(info) << "HDR enable failed for display " << currentDisplay;
+            BOOST_LOG(info) << "HDR toggle failed for display " << currentDisplay;
           }
         }
-      } else if (initial_hdr) {
-        if (VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), false) && VDISPLAY::setDisplayHDRByName(currentDisplayW.c_str(), true)) {
-          BOOST_LOG(info) << "HDR toggled successfully for display " << currentDisplay;
-        } else {
-          BOOST_LOG(info) << "HDR toggle failed for display " << currentDisplay;
-        }
-      }
-    });
-
-    resetHDRThread.detach();
+      });
+    }
   #endif
 
     fg.disable();
@@ -705,6 +737,11 @@ namespace proc {
   }
 
   void proc_t::terminate(bool immediate, bool needs_refresh) {
+#ifdef _WIN32
+    // Request stop and join before restoring HDR, releasing the display or
+    // letting the next launch reuse its GDI name.
+    _hdr_worker = {};
+#endif
     std::error_code ec;
     placebo = false;
 
@@ -748,7 +785,7 @@ namespace proc {
 
 #ifdef _WIN32
     // Revert HDR state
-    if (has_run && !mode_changed_display.empty()) {
+    if (has_run && !physical_display::enabled() && !mode_changed_display.empty()) {
       auto displayNameW = platf::from_utf8(mode_changed_display);
       if (VDISPLAY::setDisplayHDRByName(displayNameW.c_str(), initial_hdr)) {
         BOOST_LOG(info) << "HDR reverted for display " << mode_changed_display;
@@ -771,7 +808,9 @@ namespace proc {
     // Only show the Stopped notification if we actually have an app to stop
     // Since terminate() is always run when a new app has started
     if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
-      if (used_virtual_display) {
+      if (physical_display::enabled()) {
+        physical_display::finished();
+      } else if (used_virtual_display) {
         display_device::reset_persistence();
       } else {
         display_device::revert_configuration();
@@ -798,7 +837,7 @@ namespace proc {
     _app_id = -1;
     _app_name.clear();
     _app = {};
-    display_name.clear();
+    set_display_name({});
     initial_display.clear();
     mode_changed_display.clear();
     _launch_session.reset();
@@ -1569,21 +1608,18 @@ namespace proc {
     }
 
   #ifdef _WIN32
-    // A normal desktop install may never have had a SudoVDA interface. Do
-    // not block startup or a client's cancel request on driver retries.
-    const bool absent = vDisplayDriverStatus != VDISPLAY::DRIVER_STATUS::OK && VDISPLAY::isVDisplayDeviceAbsent();
-    if (absent) {
-      vDisplayDriverStatus = VDISPLAY::DRIVER_STATUS::FAILED;
-    }
-    size_t fail_count = 0;
-    while (!absent && fail_count < 5 && vDisplayDriverStatus != VDISPLAY::DRIVER_STATUS::OK) {
-      initVDisplayDriver();
-      if (vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
-        break;
+    // The physical router never needs the optional driver. A busy or
+    // starting interface must not delay a client's return to the TV.
+    if (!physical_display::enabled() && vDisplayDriverStatus != VDISPLAY::DRIVER_STATUS::OK) {
+      if (VDISPLAY::isVDisplayDeviceAbsent()) {
+        vDisplayDriverStatus = VDISPLAY::DRIVER_STATUS::FAILED;
+      } else {
+        for (int attempt = 0; attempt < 5; ++attempt) {
+          initVDisplayDriver();
+          if (vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) break;
+          if (attempt < 4) std::this_thread::sleep_for(1s);
+        }
       }
-
-      fail_count += 1;
-      std::this_thread::sleep_for(1s);
     }
   #endif
 
