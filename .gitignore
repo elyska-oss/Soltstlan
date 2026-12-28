@@ -60,6 +60,11 @@ venv/
 /.local/
 /AGENTS.md
 /artifacts/
+# Local end-to-end client and monitor simulator
+/tests/stream/*
+!/tests/stream/host-package.test.mjs
+/tests/security/physical-plug.cpp
+/tests/security/physical-plug.md
 /msys2-packages.txt
 *.log
 *.jsonl

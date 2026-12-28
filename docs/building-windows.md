@@ -36,6 +36,7 @@ The standard Windows build omits virtual gamepads, ViGEmClient and the ViGEmBus 
 cmake -S . -B cmake-build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
 cmake --build cmake-build-windows --parallel 2
 npm test
+node --test tests/stream/host-package.test.mjs
 ctest --test-dir cmake-build-windows -LE hardware --no-tests=error --output-on-failure
 cmake --install cmake-build-windows --prefix cmake-build-windows/stage
 (cd cmake-build-windows && cpack -G NSIS --config CPackConfig.cmake)
@@ -88,6 +89,7 @@ On a non-Windows development machine the following checks work independently of 
 ```bash
 npm ci
 npm test
+node --test tests/stream/host-package.test.mjs
 npm run build
 cmake -S . -B cmake-build-metadata -DSUNSHINE_CONFIGURE_ONLY=ON
 ```
