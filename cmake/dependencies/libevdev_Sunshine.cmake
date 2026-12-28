@@ -15,7 +15,8 @@ else()
     include(ExternalProject)
 
     ExternalProject_Add(libevdev
-            URL http://www.freedesktop.org/software/libevdev/${LIBEVDEV_VERSION}.tar.xz
+            URL https://www.freedesktop.org/software/libevdev/${LIBEVDEV_VERSION}.tar.xz
+            URL_HASH SHA256=3eca86a6ce55b81d5bce910637fc451c8bbe373b1f9698f375c7f1ad0de3ac48
             PREFIX ${LIBEVDEV_VERSION}
             CONFIGURE_COMMAND <SOURCE_DIR>/configure --prefix=<INSTALL_DIR>
             BUILD_COMMAND "make"

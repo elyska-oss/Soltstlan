@@ -53,22 +53,14 @@ function detect_nvcc_path() {
   return 1
 }
 
-# Reusable function to setup NVM environment
-function setup_nvm_environment() {
-  # Only setup NVM if it should be used for this distro
-  if [ "$nvm_node" == 1 ]; then
-    # Check if NVM is installed and source it
-    if [ -f "$HOME/.nvm/nvm.sh" ]; then
-      # shellcheck source=/dev/null
-      source "$HOME/.nvm/nvm.sh"
-      # Use the default node version installed by NVM
-      nvm use default 2>/dev/null || nvm use node 2>/dev/null || true
-      echo "Using NVM Node.js version: $(node --version 2>/dev/null || echo 'not available')"
-      echo "Using NVM npm version: $(npm --version 2>/dev/null || echo 'not available')"
-    else
-      echo "NVM not found, using system Node.js if available"
-    fi
+function setup_node_environment() {
+  if [ "$local_node" == 1 ]; then
+    export PATH="${build_dir}/node/bin:$PATH"
   fi
+}
+
+function verify_download() {
+  echo "$1  $2" | sha256sum --check --strict -
 }
 
 function _usage() {
@@ -365,6 +357,11 @@ function install_cuda() {
   local url="${cuda_prefix}${cuda_version}/local_installers/cuda_${cuda_version}_${cuda_build}_linux${cuda_suffix}.run"
   echo "cuda url: ${url}"
   wget "$url" --progress=bar:force:noscroll -q --show-progress -O "${build_dir}/cuda.run"
+  cuda_hash=0f6d806ddd87230d2adbe8a6006a9d20144fdbda9de2d6acc677daa5d036417a
+  if [ "$cuda_suffix" = "_sbsa" ]; then
+    cuda_hash=64f47ab791a76b6889702425e0755385f5fa216c5a9f061875c7deed5f08cdb6
+  fi
+  echo "$cuda_hash  ${build_dir}/cuda.run" | sha256sum --check --strict -
   chmod a+x "${build_dir}/cuda.run"
   "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-opengl-libs --no-man-page --no-drm
   rm "${build_dir}/cuda.run"
@@ -471,12 +468,15 @@ function run_step_deps() {
     cmake_prefix="https://github.com/Kitware/CMake/releases/download/v"
     if [ "$architecture" == "x86_64" ]; then
       cmake_arch="x86_64"
+      cmake_hash=471190cf7c59520b7317a0a7de65fe0e5f596bdfd4368ccd219afa322a714a9d
     elif [ "$architecture" == "aarch64" ]; then
       cmake_arch="aarch64"
+      cmake_hash=664830b21ab2c86f7784b26fe34dd1c9e8cc67982be2ab34cfab25bf9686816b
     fi
     url="${cmake_prefix}${target_cmake_version}/cmake-${target_cmake_version}-linux-${cmake_arch}.sh"
     echo "cmake url: ${url}"
     wget "$url" --progress=bar:force:noscroll -q --show-progress -O "${build_dir}/cmake.sh"
+    verify_download "$cmake_hash" "${build_dir}/cmake.sh"
     ${sudo_cmd} sh "${build_dir}/cmake.sh" --skip-license --prefix=/usr/local
     echo "cmake installed, version:"
     cmake --version
@@ -490,6 +490,7 @@ function run_step_deps() {
       echo "doxygen url: ${doxygen_url}"
       pushd "${build_dir}"
         wget "$doxygen_url" --progress=bar:force:noscroll -q --show-progress -O "doxygen.tar.gz"
+        verify_download dd7c556b4d96ca5e682534bc1f1a78a5cfabce0c425b14c1b8549802686a4442 "doxygen.tar.gz"
         tar -xzf "doxygen.tar.gz"
         cd "doxygen-${doxygen_min}"
         cmake -DCMAKE_BUILD_TYPE=Release -G="Ninja" -B="build" -S="."
@@ -502,16 +503,19 @@ function run_step_deps() {
     fi
   fi
 
-  # install node from nvm
-  if [ "$nvm_node" == 1 ]; then
-    nvm_url="https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh"
-    echo "nvm url: ${nvm_url}"
-    wget -qO- ${nvm_url} | bash
-
-    # shellcheck source=/dev/null  # we don't care that shellcheck cannot find nvm.sh
-    source "$HOME/.nvm/nvm.sh"
-    nvm install node
-    nvm use node
+  # Older Ubuntu packages lack a current Node. Keep it in the build tree.
+  if [ "$local_node" == 1 ]; then
+    if [ "$architecture" == "x86_64" ]; then
+      node_arch=x64
+      node_hash=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+    else
+      node_arch=arm64
+      node_hash=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09
+    fi
+    wget "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-${node_arch}.tar.xz" -O "${build_dir}/node.tar.xz"
+    verify_download "$node_hash" "${build_dir}/node.tar.xz"
+    mkdir -p "${build_dir}/node"
+    tar -xJf "${build_dir}/node.tar.xz" --strip-components=1 -C "${build_dir}/node"
   fi
 
   # run the cuda install
@@ -523,8 +527,7 @@ function run_step_deps() {
 function run_step_cmake() {
   echo "Running step: CMake configure"
 
-  # Setup NVM environment if needed (for web UI builds)
-  setup_nvm_environment
+  setup_node_environment
 
   # Detect CUDA path using the reusable function
   nvcc_path=""
@@ -601,8 +604,7 @@ function run_step_validation() {
 function run_step_build() {
   echo "Running step: Build"
 
-  # Setup NVM environment if needed (for web UI builds)
-  setup_nvm_environment
+  setup_node_environment
 
   # Build the project
   ninja -C "build"
@@ -687,7 +689,7 @@ if grep -q "Arch Linux" /etc/os-release; then
   version=""
   package_update_command="${sudo_cmd} pacman -Syu --noconfirm"
   package_install_command="${sudo_cmd} pacman -Sy --needed"
-  nvm_node=0
+  local_node=0
   gcc_version="14"
 elif grep -q "Debian GNU/Linux 12 (bookworm)" /etc/os-release; then
   distro="debian"
@@ -697,7 +699,7 @@ elif grep -q "Debian GNU/Linux 12 (bookworm)" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="13"
-  nvm_node=0
+  local_node=0
 elif grep -q "Debian GNU/Linux 13 (trixie)" /etc/os-release; then
   distro="debian"
   version="13"
@@ -706,7 +708,7 @@ elif grep -q "Debian GNU/Linux 13 (trixie)" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="14"
-  nvm_node=0
+  local_node=0
 elif grep -q "PLATFORM_ID=\"platform:f41\"" /etc/os-release; then
   distro="fedora"
   version="41"
@@ -715,7 +717,7 @@ elif grep -q "PLATFORM_ID=\"platform:f41\"" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="13"
-  nvm_node=0
+  local_node=0
   dev_tools_group="development-tools"
 elif grep -q "PLATFORM_ID=\"platform:f42\"" /etc/os-release; then
   distro="fedora"
@@ -725,7 +727,7 @@ elif grep -q "PLATFORM_ID=\"platform:f42\"" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="14"
-  nvm_node=0
+  local_node=0
   dev_tools_group="development-tools"
 elif grep -q "Ubuntu 22.04" /etc/os-release; then
   distro="ubuntu"
@@ -735,7 +737,7 @@ elif grep -q "Ubuntu 22.04" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="13"
-  nvm_node=1
+  local_node=1
 elif grep -q "Ubuntu 24.04" /etc/os-release; then
   distro="ubuntu"
   version="24.04"
@@ -744,7 +746,7 @@ elif grep -q "Ubuntu 24.04" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="14"
-  nvm_node=1
+  local_node=1
 elif grep -q "Ubuntu 25.04" /etc/os-release; then
   distro="ubuntu"
   version="25.04"
@@ -753,7 +755,7 @@ elif grep -q "Ubuntu 25.04" /etc/os-release; then
   cuda_version="12.9.1"
   cuda_build="575.57.08"
   gcc_version="14"
-  nvm_node=0
+  local_node=0
 else
   echo "Unsupported Distro or Version"
   exit 1

@@ -150,6 +150,11 @@ function install_cuda() {
     --retry-connrefused \
     --tries=3 \
     -q -O "%{_builddir}/cuda.run"
+  cuda_hash=0f6d806ddd87230d2adbe8a6006a9d20144fdbda9de2d6acc677daa5d036417a
+  if [ "$cuda_suffix" = "_sbsa" ]; then
+    cuda_hash=64f47ab791a76b6889702425e0755385f5fa216c5a9f061875c7deed5f08cdb6
+  fi
+  echo "$cuda_hash  %{_builddir}/cuda.run" | sha256sum --check --strict -
   chmod a+x "%{_builddir}/cuda.run"
   "%{_builddir}/cuda.run" \
     --no-drm \

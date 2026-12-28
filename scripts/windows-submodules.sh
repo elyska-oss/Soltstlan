@@ -15,3 +15,5 @@ if grep -q '^[-+U]' <<< "$status"; then
   echo "A required submodule is missing or differs from its recorded commit." >&2
   exit 1
 fi
+# Verify the Windows x64 binary payload independently of the Git transport.
+sha256sum --check --strict scripts/windows-libraries.sha256

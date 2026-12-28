@@ -1,0 +1,8 @@
+114da60421ce61f9b64ac175f7d5a00ae947f9a5857c257de044132371ef702d  third-party/build-deps/dist/Windows-AMD64/lib/libSvtAv1Enc.a
+4be428c9eaf13dcd4c74d24b50938863e8a8e97a929e72e5eff1f596ed75495a  third-party/build-deps/dist/Windows-AMD64/lib/libavcodec.a
+03e550ee50964b6be36a2156cd4934af19d2b3c6ca82c2af29db76a54e794329  third-party/build-deps/dist/Windows-AMD64/lib/libavutil.a
+87544041d69aa7b70925491d8337f6c87c81786dfa1b7bb0c328755b26fe3e39  third-party/build-deps/dist/Windows-AMD64/lib/libcbs.a
+a59ad255a287536a9b9f154d54f35319a93fbf1551b2036d604650bba5fc6f3f  third-party/build-deps/dist/Windows-AMD64/lib/libhdr10plus.a
+d7d0274fb8bee7fcee7b2f1cdf9126c4d41d8af9e0c499fbdea380d2826a71b2  third-party/build-deps/dist/Windows-AMD64/lib/libswscale.a
+88a788527b215271e7fa3f1cf83afadacb2f49b404fd4eca1ce81ec9fdad2a8c  third-party/build-deps/dist/Windows-AMD64/lib/libx264.a
+8460007628605a3dcd1b7da6f272b354fb65b74a3cdfffda028eaadf2ddc1dd7  third-party/build-deps/dist/Windows-AMD64/lib/libx265.a

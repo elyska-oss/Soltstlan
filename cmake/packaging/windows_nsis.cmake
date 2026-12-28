@@ -6,7 +6,9 @@ set(CPACK_NSIS_PACKAGE_NAME "Soltstlan")
 set(CPACK_NSIS_UNINSTALL_NAME "Uninstall-Soltstlan")
 set(CPACK_NSIS_INSTALLED_ICON_NAME "soltstlan.exe")
 set(CPACK_NSIS_MODIFY_PATH OFF)
-set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+# CPack otherwise silently runs the previous uninstaller on /S, including its
+# legacy name-based firewall cleanup. Retain selections and upgrade in place.
+set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL OFF)
 set(CPACK_NSIS_MANIFEST_DPI_AWARE true)
 set(CPACK_NSIS_URL_INFO_ABOUT "${CMAKE_PROJECT_HOMEPAGE_URL}")
 set(CPACK_NSIS_HELP_LINK "${SUNSHINE_PUBLISHER_ISSUE_URL}")
@@ -21,8 +23,11 @@ set(component_marker "@CPACK_NSIS_COMPONENT_SECTIONS@")
 if(NOT nsis_contents MATCHES "${component_marker}")
     message(FATAL_ERROR "Review the NSIS destination guard for this CPack version")
 endif()
+# Native makensis fails to resolve absolute !include paths with forward slashes.
+set(nsis_hook "${CMAKE_CURRENT_LIST_DIR}/soltstlan.nsh")
+cmake_path(NATIVE_PATH nsis_hook nsis_hook_native)
 string(REPLACE "${component_marker}"
-        "!include \"${CMAKE_CURRENT_LIST_DIR}/soltstlan.nsh\"
+        "!include \"${nsis_hook_native}\"
 ${component_marker}"
         nsis_contents "${nsis_contents}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nsis/NSIS.template.in" "${nsis_contents}")

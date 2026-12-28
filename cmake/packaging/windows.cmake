@@ -26,9 +26,16 @@ install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
 # Mandatory tools
 install(TARGETS sunshinesvc RUNTIME DESTINATION "tools" COMPONENT application)
 
-# The upstream tree lacks SudoVDA.dll and nefconc.exe. Never ship a partial
-# driver or run the upstream installer against an existing shared device.
-message(STATUS "SudoVDA is external. See docs/building-windows.md for verification requirements.")
+# Never install the inherited self-issued certificate or partial driver payload.
+# This optional component is inventory-only until a production release is approved.
+install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/drivers/sudovda/manage-sudovda.ps1"
+        DESTINATION "scripts"
+        COMPONENT sudovda)
+set(CPACK_COMPONENT_SUDOVDA_DISPLAY_NAME "Virtual display (SudoVDA inventory)")
+set(CPACK_COMPONENT_SUDOVDA_DESCRIPTION "Inspect existing drivers and trust. No approved driver is bundled.")
+set(CPACK_COMPONENT_SUDOVDA_GROUP "Scripts")
+set(CPACK_COMPONENT_SUDOVDA_DISABLED true)
+
 install(FILES "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/NOTICE"
         DESTINATION "." COMPONENT application)
 
@@ -43,7 +50,13 @@ install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/autostart/"
         COMPONENT autostart)
 
 # scripts
-install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/"
+# Refresh the managed cleanup code even when an upgrade deselects firewall
+# support. Never run an older installation's deletion script.
+install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/firewall.ps1"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/delete-firewall-rule.bat"
+        DESTINATION "scripts"
+        COMPONENT assets)
+install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/add-firewall-rule.bat"
         DESTINATION "scripts"
         COMPONENT firewall)
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/gamepad/"

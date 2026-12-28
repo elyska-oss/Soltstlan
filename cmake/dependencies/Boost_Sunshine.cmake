@@ -73,10 +73,16 @@ if(NOT Boost_FOUND)
                 OVERRIDE_FIND_PACKAGE  # requires CMake 3.24+, but we have a macro to handle it for other versions
         )
     elseif(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24.0")
+        set(BOOST_LOCALE_PATCH)
+        if(WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL "4.5" AND BOOST_VERSION STREQUAL "1.89.0")
+            set(BOOST_LOCALE_PATCH PATCH_COMMAND "${CMAKE_COMMAND}" -P
+                    "${CMAKE_CURRENT_LIST_DIR}/boost_locale_groups.cmake")
+        endif()
         FetchContent_Declare(
                 Boost
                 URL ${BOOST_URL}
                 URL_HASH ${BOOST_HASH}
+                ${BOOST_LOCALE_PATCH}
                 OVERRIDE_FIND_PACKAGE  # requires CMake 3.24+, but we have a macro to handle it for other versions
         )
     endif()
