@@ -19,7 +19,8 @@ $EnableForNewConfig = $false
 $tool = {
     param($Command)
     $fixture.calls++
-    $global:LASTEXITCODE = $fixture.code
+    # Keep simulated failures local to this script so the runner sees its own exit code.
+    $script:LASTEXITCODE = $fixture.code
     if (!$fixture.code) { $fixture.device = if ($Command -eq 'install') { 'ready' } else { 'absent' } }
 }
 function Test-Owned($Name) { $fixture.trust[$Name] -eq 'owned' }
