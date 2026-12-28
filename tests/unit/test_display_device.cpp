@@ -53,7 +53,7 @@ INSTANTIATE_TEST_SUITE_P(
   testing::Values(
     std::make_pair(""s, ""s),
     std::make_pair("SomeId"s, "SomeId"s),
-    std::make_pair("{daeac860-f4db-5208-b1f5-cf59444fb768}"s, "{daeac860-f4db-5208-b1f5-cf59444fb768}"s)
+    std::make_pair("{00000000-0000-5000-8000-000000000003}"s, "{00000000-0000-5000-8000-000000000003}"s)
   )
 );
 

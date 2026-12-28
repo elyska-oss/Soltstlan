@@ -34,6 +34,7 @@ Review the pending merge and resolve conflicts deliberately. For an isolated fix
 - Preserve configuration keys such as `sunshine_name`, legacy app JSON, process environment variables and translated message keys. Keep the internal CMake target names to reduce build-system conflicts.
 - Check the service launcher, controller, PE resources, paths, NVIDIA recovery state, firewall and NSIS scripts as a set. Reject automatic migration, removal of other hosts or implicit trust-store changes.
 - Review privileged code, pairing, permissions, web endpoints, media negotiation, binary origins, action pins and workflow permissions. Avoid upstream release URLs in product update checks.
+- Use fictional device IDs in examples. Check imported images for serial numbers and location data in EXIF, XMP and IPTC. Preserve the [source and copyright credits](third-party.md#documentation-images).
 - Run [Windows validation](building-windows.md#build-test-and-package), check release discovery with an empty repository and test installation beside existing hosts. Document remaining platform gaps and user-facing changes before merging through review.
 
 Keep branding, protocol fixes, dependency updates and local policy changes in focused commits. Preserve `master` history and the upstream authorship trail.

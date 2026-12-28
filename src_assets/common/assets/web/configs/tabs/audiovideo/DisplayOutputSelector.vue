@@ -9,7 +9,7 @@ const props = defineProps([
 ])
 
 const config = ref(props.config)
-const outputNamePlaceholder = (props.platform === 'windows') ? '{de9bb7e2-186e-505b-9e93-f48793333810}' : '0'
+const outputNamePlaceholder = (props.platform === 'windows') ? '{00000000-0000-5000-8000-000000000003}' : '0'
 </script>
 
 <template>
@@ -23,9 +23,9 @@ const outputNamePlaceholder = (props.platform === 'windows') ? '{de9bb7e2-186e-5
         <template #windows>
           <pre style="white-space: pre-line;">
             <b>&nbsp;&nbsp;{</b>
-            <b>&nbsp;&nbsp;&nbsp;&nbsp;"device_id": "{de9bb7e2-186e-505b-9e93-f48793333810}"</b>
+            <b>&nbsp;&nbsp;&nbsp;&nbsp;"device_id": "{{ outputNamePlaceholder }}"</b>
             <b>&nbsp;&nbsp;&nbsp;&nbsp;"display_name": "\\\\.\\DISPLAY1"</b>
-            <b>&nbsp;&nbsp;&nbsp;&nbsp;"friendly_name": "ROG PG279Q"</b>
+            <b>&nbsp;&nbsp;&nbsp;&nbsp;"friendly_name": "Example Monitor"</b>
             <b>&nbsp;&nbsp;&nbsp;&nbsp;...</b>
             <b>&nbsp;&nbsp;}</b>
           </pre>

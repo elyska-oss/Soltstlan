@@ -98,7 +98,7 @@ The standalone Web UI output is `build/assets/web/`. The live UI needs the host'
 
 ### Disposable Windows installation test
 
-The [lifecycle test](../tests/security/windows-lifecycle.ps1) installs, upgrades and uninstalls the NSIS package. It changes Windows services, firewall rules and test configuration. Use a clean, isolated QEMU guest such as a Proxmox VE test VM with a restorable snapshot. Never use a development workstation or a shared host.
+The [lifecycle test](../tests/security/windows-lifecycle.ps1) installs, upgrades and uninstalls the NSIS package. It changes Windows services, firewall rules and test configuration. Use a clean, isolated QEMU guest with a restorable snapshot. Never use a development workstation or a shared host.
 
 After packaging, check the guest name with `hostname`. In elevated x64 PowerShell 7 inside the guest, replace `TEST-VM` with that exact name and run from the source root.
 

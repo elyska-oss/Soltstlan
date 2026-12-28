@@ -18,6 +18,10 @@ The versioned [Git links](../.gitmodules), [npm lock](../package-lock.json), [MS
 
 For inherited Linux packaging the CUDA 12.9.1 runfile hashes match the [Flatpak manifest](../packaging/linux/flatpak/modules/cuda.json). The [build helper](../scripts/linux_build.sh) checks CMake, Doxygen and the Node.js fallback before use. Ubuntu 22.04 and 24.04 use a verified Node archive in the build tree instead of running a remote NVM installer. The optional [libevdev fallback](../cmake/dependencies/libevdev_Sunshine.cmake) uses HTTPS and a SHA-256 pin.
 
+## Documentation images
+
+Both copies of [Adobe Stock image 231616343](https://stock.adobe.com/231616343) in the site template retain the creator, copyright and source credits. The JPEG image data is unchanged. Removing camera identifiers and capture details changed the file covered by Adobe's C2PA signature. The signed original is available in the [Apollo snapshot](upstream.md) under `gh-pages-template/assets/img/banners/`.
+
 ## Windows release records
 
 Run from the repository root in MSYS2 UCRT64 after staging and packaging with the Windows guide. The workflow runs equivalent commands. Successful manual runs retain the [release files](releasing.md#review-the-draft). Keep the raw package list with local build records.

@@ -1017,26 +1017,26 @@ Follow the default audio device when it changes. Enabled by default.
             <br>
             **Windows:**
             <br>
-            During Soltstlan startup, you should see the list of detected displays:
+            At startup, Soltstlan lists the detected displays. The device IDs in this example are fictional.
             @code{}
             Info: Currently available display devices:
             [
               {
-                "device_id": "{64243705-4020-5895-b923-adc862c3457e}",
+                "device_id": "{00000000-0000-5000-8000-000000000001}",
                 "display_name": "",
                 "friendly_name": "IDD HDR",
                 "info": null
               },
               {
-                "device_id": "{77f67f3e-754f-5d31-af64-ee037e18100a}",
+                "device_id": "{00000000-0000-5000-8000-000000000002}",
                 "display_name": "",
                 "friendly_name": "SunshineHDR",
                 "info": null
               },
               {
-                "device_id": "{daeac860-f4db-5208-b1f5-cf59444fb768}",
+                "device_id": "{00000000-0000-5000-8000-000000000003}",
                 "display_name": "\\\\.\\DISPLAY1",
-                "friendly_name": "ROG PG279Q",
+                "friendly_name": "Example Monitor",
                 "info": {
                   "hdr_state": null,
                   "origin_point": {
@@ -1066,7 +1066,7 @@ Follow the default audio device when it changes. Enabled by default.
               }
             ]
             @endcode
-            You need to use the `device_id` value.
+            Copy the `device_id` of your chosen display from your own startup log.
             }
         </td>
     </tr>
@@ -1089,7 +1089,7 @@ Follow the default audio device when it changes. Enabled by default.
     <tr>
         <td>Example (Windows)</td>
         <td colspan="2">@code{}
-            output_name = {daeac860-f4db-5208-b1f5-cf59444fb768}
+            output_name = {00000000-0000-5000-8000-000000000003}
             @endcode</td>
     </tr>
 </table>
