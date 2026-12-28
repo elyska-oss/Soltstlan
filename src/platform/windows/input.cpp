@@ -203,8 +203,8 @@ namespace platf {
       client_t client {vigem_alloc()};
       VIGEM_ERROR status = vigem_connect(client.get());
       if (!VIGEM_SUCCESS(status)) {
-        // Log a special fatal message for this case to show the error in the web UI
-        BOOST_LOG(fatal) << "ViGEmBus is not installed or running. You must install ViGEmBus for gamepad support!"sv;
+        // An installation without the optional gamepad driver can still stream.
+        BOOST_LOG(warning) << "ViGEmBus is unavailable. Gamepad emulation requires the optional driver."sv;
       } else {
         vigem_disconnect(client.get());
       }

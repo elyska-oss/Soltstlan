@@ -71,7 +71,7 @@
           <p class="mb-0">{{ $t('pin.device_management_desc') }}</p>
           <p class="mb-0">{{ $t('pin.device_management_warning') }} <a href="https://github.com/elyska-oss/Soltstlan/blob/master/docs/architecture.md#pairing-and-permissions" target="_blank">{{ $t('_common.learn_more') }}</a></p>
           <div id="apply-alert" class="alert alert-success d-flex align-items-center mt-3" :style="{ 'display': (showApplyMessage ? 'flex !important': 'none !important') }">
-            <div class="me-2"><b>{{ $t('_common.success') }}</b> {{ $t('pin.unpair_single_success') }}</div>
+            <div class="me-2"><b>{{ $t('_common.success') }}</b></div>
             <button class="btn btn-success ms-auto apply" @click="clickedApplyBanner">{{ $t('_common.dismiss') }}</button>
           </div>
           <div class="alert alert-success mt-3" v-if="unpairAllStatus === true">
@@ -143,7 +143,7 @@
                       label="pin.allow_client_commands"
                       desc="pin.allow_client_commands_desc"
                       v-model="client.editAllowClientCommands"
-                      default="true"
+                      default="false"
             ></Checkbox>
 
             <!-- connect/disconnect commands -->
@@ -415,11 +415,24 @@
         this.editingHost = false;
         saveHostCache(this, true);
       },
-      registerDevice(e) {
+      async registerDevice() {
         let pin = document.querySelector("#pin-input").value;
         let name = document.querySelector("#name-input").value;
         document.querySelector("#status").innerHTML = "";
-        let b = JSON.stringify({pin: pin, name: name});
+        let pending;
+        try {
+          const reply = await fetch("./api/pin", { credentials: 'include', cache: 'no-store' });
+          pending = await reply.json();
+        } catch {
+          alert(this.i18n.t('pin.pair_failure'));
+          return;
+        }
+        if (!pending?.request_id || !pending.address) {
+          alert(this.i18n.t('pin.no_request'));
+          return;
+        }
+        if (!window.confirm(this.i18n.t('pin.confirm_peer', { address: pending.address }))) return;
+        const b = JSON.stringify({pin, name, request_id: pending.request_id});
         fetch("./api/pin", {
           credentials: 'include',
           headers: {
@@ -550,6 +563,10 @@
         client.editAlwaysUseVirtualDisplay = client.always_use_virtual_display;
       },
       saveClient(client) {
+        const full = permissionMapping.launch | permissionMapping._all_inputs |
+          permissionMapping.clipboard_set | permissionMapping.clipboard_read | permissionMapping.server_cmd;
+        const grantFull = (client.editPerm & full) === full && (client.perm & full) !== full;
+        if (grantFull && !window.confirm(this.i18n.t('pin.confirm_full_access'))) return;
         client.editing = false;
         currentEditingClient = null;
         const editedClient = {
@@ -560,6 +577,7 @@
           enable_legacy_ordering: client.editEnableLegacyOrdering,
           always_use_virtual_display: client.editAlwaysUseVirtualDisplay,
           perm: client.editPerm & permissionMapping._all,
+          confirm_full_access: grantFull,
           do: client.edit_do.reduce((filtered, {cmd: _cmd, elevated}) => {
             const cmd = _cmd.trim()
             if (cmd) {
@@ -668,6 +686,10 @@
               this.unpairAllStatus = null;
             }, 5000);
             this.refreshClients();
+          })
+          .catch(() => {
+            this.unpairAllPressed = false;
+            this.unpairAllStatus = false;
           });
       },
       unpairSingle(uuid) {
@@ -678,10 +700,16 @@
           },
           method: 'POST',
           body: JSON.stringify({ uuid })
-        }).then(() => {
-          this.showApplyMessage = true;
-          this.refreshClients();
-        });
+        }).then(response => response.json())
+          .then(response => {
+            this.showApplyMessage = response.status === true;
+            if (!this.showApplyMessage) alert(this.i18n.t('pin.unpair_all_error'));
+            this.refreshClients();
+          })
+          .catch(() => {
+            this.showApplyMessage = false;
+            alert(this.i18n.t('pin.unpair_all_error'));
+          });
       },
       refreshClients() {
         if (currentEditingClient) {

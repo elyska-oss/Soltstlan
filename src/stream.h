@@ -5,6 +5,9 @@
 #pragma once
 
 // standard includes
+#include <cstring>
+#include <optional>
+#include <span>
 #include <utility>
 
 // lib includes
@@ -15,10 +18,23 @@
 #include "crypto.h"
 #include "video.h"
 
+namespace rtsp_stream {
+  struct launch_session_t;
+}
+
 namespace stream {
   constexpr auto VIDEO_STREAM_PORT = 9;
   constexpr auto CONTROL_PORT = 10;
   constexpr auto AUDIO_STREAM_PORT = 11;
+
+  inline std::optional<std::uint16_t> control_type(std::span<const std::uint8_t> packet) {
+    std::uint16_t type;
+    if (packet.size() < sizeof(type)) {
+      return std::nullopt;
+    }
+    std::memcpy(&type, packet.data(), sizeof(type));
+    return type;
+  }
 
   struct session_t;
 
@@ -49,7 +65,6 @@ namespace stream {
     std::shared_ptr<session_t> alloc(config_t &config, rtsp_stream::launch_session_t &launch_session);
     std::string uuid(const session_t& session);
     bool uuid_match(const session_t& session, const std::string_view& uuid);
-    bool update_device_info(session_t& session, const std::string& name, const crypto::PERM& newPerm);
     int start(session_t &session, const std::string &addr_string);
     void stop(session_t &session);
     void graceful_stop(session_t& session);

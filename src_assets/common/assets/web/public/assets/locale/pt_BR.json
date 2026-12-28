@@ -420,7 +420,7 @@
     "vt_software_allowed": "Permitido",
     "vt_software_forced": "Forçado",
     "wan_encryption_mode": "Modo de criptografia WAN",
-    "wan_encryption_mode_1": "Ativado para clientes compatíveis (padrão)",
+    "wan_encryption_mode_1": "Ativado para clientes compatíveis",
     "wan_encryption_mode_2": "Necessário para todos os clientes",
     "wan_encryption_mode_desc": "Isso determina quando a criptografia será usada durante a transmissão pela Internet. A criptografia pode reduzir o desempenho da transmissão, principalmente em servidores e clientes menos potentes."
   },
@@ -499,7 +499,8 @@
     "otp_pair_now": "PIN gerado com sucesso, você quer parear agora?",
     "device_management": "Gerenciamento de Dispositivos",
     "device_management_desc": "Gerencie os seus dispositivos pareados e suas permissões.",
-    "device_management_warning": "O primeiro dispositivo pareado terá todas as permissões ativadas por padrão. Todos dispositivos pareados depois terão por padrão o mínimo de permissões.",
+    "confirm_full_access": "Conceder todas as permissões, incluindo entrada, área de transferência e comandos do servidor?",
+    "device_management_warning": "Todos os dispositivos começam com listagem e visualização. Iniciar também permite encerrar aplicativos. Salvar desconecta o dispositivo.",
     "save_client_error": "Erro salvando o cliente: ",
     "unpair_all": "Desparear todos",
     "unpair_all_success": "Todos os dispositivos foram despareados.",

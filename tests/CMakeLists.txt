@@ -58,8 +58,11 @@ set(SUNSHINE_SOURCES
 # remove main.cpp from the list of sources
 list(REMOVE_ITEM SUNSHINE_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
 
+# Exercise only the client SDP generator, without linking Moonlight networking.
 add_executable(${PROJECT_NAME}
         ${TEST_SOURCES}
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/moonlight_sdp.c"
+        "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/src/SdpGenerator.c"
         ${SUNSHINE_SOURCES})
 
 # Copy files needed for config consistency tests to build directory

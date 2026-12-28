@@ -559,6 +559,22 @@ void closeVDisplayDevice() {
 	SUDOVDA_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
 }
 
+bool isVDisplayDeviceAbsent() {
+	// Include registered interfaces that are still starting. Preserve retries
+	// when SetupAPI cannot determine the state of the optional driver.
+	auto devices = SetupDiGetClassDevsW(&SUVDA_INTERFACE_GUID, nullptr, nullptr, DIGCF_DEVICEINTERFACE);
+	if (devices == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+
+	SP_DEVICE_INTERFACE_DATA data {};
+	data.cbSize = sizeof(data);
+	const bool absent = !SetupDiEnumDeviceInterfaces(devices, nullptr, &SUVDA_INTERFACE_GUID, 0, &data)
+		&& GetLastError() == ERROR_NO_MORE_ITEMS;
+	SetupDiDestroyDeviceInfoList(devices);
+	return absent;
+}
+
 DRIVER_STATUS openVDisplayDevice() {
 	uint32_t retryInterval = 20;
 	while (true) {

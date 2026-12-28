@@ -364,7 +364,7 @@
     "vt_software_allowed": "İzin verildi",
     "vt_software_forced": "Zorla",
     "wan_encryption_mode": "WAN Şifreleme Modu",
-    "wan_encryption_mode_1": "Desteklenen istemciler için etkin (varsayılan)",
+    "wan_encryption_mode_1": "Desteklenen istemciler için etkin",
     "wan_encryption_mode_2": "Tüm müşteriler için gereklidir",
     "wan_encryption_mode_desc": "Bu, İnternet üzerinden akış yaparken şifrelemenin ne zaman kullanılacağını belirler. Şifreleme, özellikle daha az güçlü ana bilgisayarlarda ve istemcilerde akış performansını düşürebilir."
   },

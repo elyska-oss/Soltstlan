@@ -372,7 +372,7 @@
     "vt_software_allowed": "Engedélyezett",
     "vt_software_forced": "Kényszerített",
     "wan_encryption_mode": "WAN titkosítási mód",
-    "wan_encryption_mode_1": "Engedélyezve a támogatott kliensgépeken (alapértelmezett)",
+    "wan_encryption_mode_1": "Engedélyezve a támogatott kliensgépeken",
     "wan_encryption_mode_2": "Minden kliensgép számára kötelező",
     "wan_encryption_mode_desc": "Ez határozza meg, hogy az interneten keresztüli streaming során mikor kerül sor titkosításra. A titkosítás csökkentheti a streaming teljesítményét, különösen a kisebb teljesítményű hosztokon és klienseken."
   },

@@ -50,7 +50,8 @@ namespace file_handler {
     }
 
     out << contents;
-
-    return 0;
+    // Buffered writes can fail during close, including on a full volume.
+    out.close();
+    return out.fail() ? -1 : 0;
   }
 }  // namespace file_handler

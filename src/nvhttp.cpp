@@ -6,8 +6,10 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <charconv>
 #include <filesystem>
 #include <format>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <string>
@@ -146,13 +148,29 @@ namespace nvhttp {
     std::string pkey;
   } conf_intern;
 
-  // uniqueID, session
+  // Both HTTP transports and the administrator UI can touch the pairing state.
   std::unordered_map<std::string, pair_session_t> map_id_sess;
+  std::mutex pairing_mutex;
+
+  void expire_pairing() {
+    if (!map_id_sess.empty() && std::chrono::steady_clock::now() >= map_id_sess.begin()->second.deadline) {
+      map_id_sess.clear();
+    }
+  }
+
   client_t client_root;
   std::atomic<uint32_t> session_id_counter;
 
 #ifdef SUNSHINE_TESTS
+  crypto::p_named_cert_t paired_identity_for_test(const std::string &cert) {
+    auto leaf = crypto::x509(cert);
+    crypto::p_named_cert_t identity;
+    cert_chain.verify(leaf.get(), identity);
+    return identity;
+  }
+
   std::vector<crypto::p_named_cert_t> take_paired_clients_for_test() {
+    cert_chain.clear();
     return std::exchange(client_root.named_devices, {});
   }
 #endif
@@ -209,17 +227,30 @@ namespace nvhttp {
     return commands;
   }
 
-  void save_state() {
+  bool save_state() {
+    if (config::sunshine.flags[config::flag::FRESH_STATE]) {
+      return true;
+    }
+    std::lock_guard file_lock(http::state_file_mutex);
+    std::error_code ec;
     nlohmann::json root = nlohmann::json::object();
     // If the state file exists, try to read it.
-    if (fs::exists(config::nvhttp.file_state)) {
+    if (fs::exists(config::nvhttp.file_state, ec)) {
       try {
         std::ifstream in(config::nvhttp.file_state);
         in >> root;
       } catch (std::exception &e) {
         BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        return;
+        return false;
       }
+    } else if (ec) {
+      BOOST_LOG(error) << "Couldn't inspect client state: "sv << ec.message();
+      return false;
+    }
+
+    if (!root.is_object()) {
+      BOOST_LOG(error) << "Cannot update malformed client state"sv;
+      return false;
     }
 
     // Erase any previous "root" key.
@@ -254,7 +285,7 @@ namespace nvhttp {
         named_cert_node["cert"] = named_cert_p->cert;
         named_cert_node["uuid"] = named_cert_p->uuid;
         named_cert_node["display_mode"] = named_cert_p->display_mode;
-        named_cert_node["perm"] = static_cast<uint32_t>(named_cert_p->perm);
+        named_cert_node["perm"] = static_cast<uint32_t>(named_cert_p->grant.current());
         named_cert_node["enable_legacy_ordering"] = named_cert_p->enable_legacy_ordering;
         named_cert_node["allow_client_commands"] = named_cert_p->allow_client_commands;
         named_cert_node["always_use_virtual_display"] = named_cert_p->always_use_virtual_display;
@@ -284,15 +315,46 @@ namespace nvhttp {
     root["root"]["named_devices"] = named_cert_nodes;
 
     try {
-      std::ofstream out(config::nvhttp.file_state);
-      out << root.dump(4);  // Pretty-print with an indent of 4 spaces.
+      const auto serialized = root.dump(4);
+      std::ofstream out;
+      out.exceptions(std::ios::failbit | std::ios::badbit);
+      out.open(config::nvhttp.file_state);
+      out << serialized;
+      out.close();
+      return true;
     } catch (std::exception &e) {
       BOOST_LOG(error) << "Couldn't write "sv << config::nvhttp.file_state << ": "sv << e.what();
-      return;
+      return false;
     }
   }
 
+  void rebuild_cert_chain() {
+    cert_chain.clear();
+    for (auto &device : client_root.named_devices) {
+      cert_chain.add(device);
+    }
+  }
+
+  std::optional<PERM> parse_client_permissions(const nlohmann::json &value) {
+    uint32_t mask;
+    if (value.is_string()) {
+      // Legacy property-tree writers encode even a revoked mask as a string.
+      const auto &text = value.get_ref<const std::string &>();
+      const auto end = text.data() + text.size();
+      const auto parsed = std::from_chars(text.data(), end, mask);
+      if (parsed.ec != std::errc {} || parsed.ptr != end) {
+        return std::nullopt;
+      }
+    } else if (value.is_number_integer() && value >= 0 && value <= UINT32_MAX) {
+      mask = value.get<uint32_t>();
+    } else {
+      return std::nullopt;
+    }
+    return static_cast<PERM>(mask) & PERM::_all;
+  }
+
   void load_state() {
+    std::lock_guard file_lock(http::state_file_mutex);
     if (!fs::exists(config::nvhttp.file_state)) {
       BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
       http::unique_id = uuid_util::uuid_t::generate().string();
@@ -333,9 +395,9 @@ namespace nvhttp {
             named_cert_p->cert = el.get<std::string>();
             named_cert_p->uuid = uuid_util::uuid_t::generate().string();
             named_cert_p->display_mode = "";
-            named_cert_p->perm = PERM::_all;
+            named_cert_p->grant = crypto::client_grant_t {PERM::_default};
             named_cert_p->enable_legacy_ordering = true;
-            named_cert_p->allow_client_commands = true;
+            named_cert_p->allow_client_commands = false;
             named_cert_p->always_use_virtual_display = false;
             client.named_devices.emplace_back(named_cert_p);
           }
@@ -351,9 +413,10 @@ namespace nvhttp {
         named_cert_p->cert = el.value("cert", "");
         named_cert_p->uuid = el.value("uuid", "");
         named_cert_p->display_mode = el.value("display_mode", "");
-        named_cert_p->perm = (PERM)(util::get_non_string_json_value<uint32_t>(el, "perm", (uint32_t)PERM::_all)) & PERM::_all;
+        const auto saved = el.contains("perm") ? parse_client_permissions(el.at("perm")).value_or(PERM::_no) : PERM::_default;
+        named_cert_p->grant = crypto::client_grant_t {saved};
         named_cert_p->enable_legacy_ordering = el.value("enable_legacy_ordering", true);
-        named_cert_p->allow_client_commands = el.value("allow_client_commands", true);
+        named_cert_p->allow_client_commands = el.contains("allow_client_commands") && el.at("allow_client_commands") == true;
         named_cert_p->always_use_virtual_display = el.value("always_use_virtual_display", false);
         // Load command entries for "do" and "undo" keys.
         named_cert_p->do_cmds = extract_command_entries(el, "do");
@@ -362,27 +425,39 @@ namespace nvhttp {
       }
     }
 
-    // Clear any existing certificate chain and add the imported certificates.
-    cert_chain.clear();
-    for (auto &named_cert : client.named_devices) {
-      cert_chain.add(named_cert);
+    const auto count = client.named_devices.size();
+    crypto::normalize_clients(client.named_devices);
+    if (client.named_devices.size() != count) {
+      BOOST_LOG(warning) << "Invalid or duplicate paired certificates. Review devices before granting access."sv;
     }
-
-    client_root = client;
+    client_root = std::move(client);
+    rebuild_cert_chain();
   }
 
-  void add_authorized_client(const p_named_cert_t& named_cert_p) {
+  bool add_authorized_client(const p_named_cert_t& named_cert_p) {
+    std::lock_guard authorization_lock(rtsp_stream::authorization_mutex);
     client_t &client = client_root;
+    for (const auto &known : client.named_devices) {
+      if (known->cert == named_cert_p->cert) {
+        return true;
+      }
+    }
     client.named_devices.push_back(named_cert_p);
+    if (!save_state()) {
+      client.named_devices.pop_back();
+      return false;
+    }
+    cert_chain.add(client.named_devices.back());
 
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
     system_tray::update_tray_paired(named_cert_p->name);
 #endif
 
-    if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
-      save_state();
-      load_state();
-    }
+    return true;
+  }
+
+  bool rtsp_encryption_allowed(const rtsp_stream::launch_session_t &session, int encryption_mode) {
+    return session.rtsp_cipher.has_value() || encryption_mode != config::ENCRYPTION_MODE_MANDATORY;
   }
 
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, bool input_only, const args_t &args, const crypto::named_cert_t* named_cert_p) {
@@ -459,7 +534,7 @@ namespace nvhttp {
 
     launch_session->device_name = named_cert_p->name.empty() ? "SoltstlanDisplay"s : named_cert_p->name;
     launch_session->unique_id = named_cert_p->uuid;
-    launch_session->perm = named_cert_p->perm;
+    launch_session->grant = named_cert_p->grant;
     launch_session->enable_sops = util::from_view(get_arg(args, "sops", "0"));
     launch_session->surround_info = util::from_view(get_arg(args, "surroundAudioInfo", "196610"));
     launch_session->surround_params = (get_arg(args, "surroundParams", ""));
@@ -619,31 +694,23 @@ namespace nvhttp {
 
     // if hash not correct, probably MITM
     bool same_hash = hash.size() == sess.clienthash.size() && std::equal(hash.begin(), hash.end(), sess.clienthash.begin());
-    auto verify = crypto::verify256(crypto::x509(client.cert), secret, sign);
+    auto verify = crypto::verify256(x509, secret, sign);
     if (same_hash && verify) {
-      tree.put("root.paired", 1);
-
       auto named_cert_p = std::make_shared<crypto::named_cert_t>();
       named_cert_p->name = client.name;
       for (char& c : named_cert_p->name) {
         if (c == '(') c = '[';
         else if (c == ')') c = ']';
       }
-      named_cert_p->cert = std::move(client.cert);
+      named_cert_p->cert = crypto::pem(x509);
       named_cert_p->uuid = uuid_util::uuid_t::generate().string();
-      // If the device is the first one paired with the server, assign full permission.
-      if (client_root.named_devices.empty()) {
-        named_cert_p->perm = PERM::_all;
-      } else {
-        named_cert_p->perm = PERM::_default;
-      }
-
+      named_cert_p->grant = crypto::client_grant_t {PERM::_default};
       named_cert_p->enable_legacy_ordering = true;
-      named_cert_p->allow_client_commands = true;
+      named_cert_p->allow_client_commands = false;
       named_cert_p->always_use_virtual_display = false;
 
       // remove_session below owns cleanup. Erasing here would invalidate sess.
-      add_authorized_client(named_cert_p);
+      tree.put("root.paired", add_authorized_client(named_cert_p) ? 1 : 0);
     } else {
       tree.put("root.paired", 0);
       BOOST_LOG(warning) << "Pair attempt failed due to same_hash: " << same_hash << ", verify: " << verify;
@@ -676,18 +743,7 @@ namespace nvhttp {
 
     BOOST_LOG(debug) << "METHOD :: "sv << request->method;
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
-
-    for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << val;
-    }
-
-    BOOST_LOG(debug) << " [--] "sv;
-
-    for (auto &[name, val] : request->parse_query_string()) {
-      BOOST_LOG(debug) << name << " -- " << val;
-    }
-
-    BOOST_LOG(debug) << " [--] "sv;
+    // Request headers and query parameters can contain credentials and stream keys.
   }
 
   template<class T>
@@ -706,7 +762,8 @@ namespace nvhttp {
 
   template <class T>
   void pair(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
-    print_req<T>(request);
+    std::lock_guard lock(pairing_mutex);
+    expire_pairing();
 
     pt::ptree tree;
 
@@ -738,7 +795,15 @@ namespace nvhttp {
     args_t::const_iterator it;
     if (it = args.find("phrase"); it != std::end(args)) {
       if (it->second == "getservercert"sv) {
+        // Only one outstanding PIN challenge, including duplicate IDs.
+        if (!map_id_sess.empty()) {
+          tree.put("root.<xmlattr>.status_code", 409);
+          tree.put("root.<xmlattr>.status_message", "Pairing already pending");
+          return;
+        }
         pair_session_t sess;
+        sess.deadline = std::chrono::steady_clock::now() + 2min;
+        sess.peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
 
         auto deviceName { get_arg(args, "devicename") };
 
@@ -750,7 +815,6 @@ namespace nvhttp {
         sess.client.name = std::move(deviceName);
         sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
 
-        BOOST_LOG(debug) << sess.client.cert;
         auto ptr = map_id_sess.emplace(sess.client.uniqueID, std::move(sess)).first;
 
         ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
@@ -793,10 +857,12 @@ namespace nvhttp {
           std::getline(std::cin, pin);
 
           getservercert(ptr->second, tree, pin);
+          return;
         } else {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
           system_tray::update_tray_require_pin();
 #endif
+          ptr->second.request_id = uuid_util::uuid_t::generate().string();
           ptr->second.async_insert_pin.response = std::move(response);
 
           fg.disable();
@@ -832,9 +898,23 @@ namespace nvhttp {
     }
   }
 
-  bool pin(std::string pin, std::string name) {
+  nlohmann::json pending_pin() {
+    std::lock_guard lock(pairing_mutex);
+    expire_pairing();
+    if (map_id_sess.size() == 1) {
+      const auto &sess = map_id_sess.begin()->second;
+      if (sess.awaiting_pin(sess.request_id, std::chrono::steady_clock::now())) {
+        return {{"request_id", sess.request_id}, {"address", sess.peer_address}};
+      }
+    }
+    return nlohmann::json::object();
+  }
+
+  bool pin(std::string pin, std::string name, std::string_view request_id) {
     pt::ptree tree;
-    if (map_id_sess.empty()) {
+    std::lock_guard lock(pairing_mutex);
+    expire_pairing();
+    if (map_id_sess.size() != 1) {
       return false;
     }
 
@@ -858,6 +938,9 @@ namespace nvhttp {
     }
 
     auto &sess = std::begin(map_id_sess)->second;
+    if (!sess.awaiting_pin(request_id, std::chrono::steady_clock::now())) {
+      return false;
+    }
     getservercert(sess, tree, pin);
 
     if (!name.empty()) {
@@ -917,7 +1000,7 @@ namespace nvhttp {
       tree.put("root.mac", platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address())));
 
       auto named_cert_p = get_verified_cert(request);
-      if (!!(named_cert_p->perm & PERM::server_cmd)) {
+      if (!!(named_cert_p->grant.current() & PERM::server_cmd)) {
         pt::ptree& root_node = tree.get_child("root");
 
         if (config::sunshine.server_cmds.size() > 0) {
@@ -929,14 +1012,14 @@ namespace nvhttp {
           }
         }
       } else {
-        BOOST_LOG(debug) << "Permission Get ServerCommand denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+        BOOST_LOG(debug) << "Permission Get ServerCommand denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
       }
 
-      tree.put("root.Permission", std::to_string((uint32_t)named_cert_p->perm));
+      tree.put("root.Permission", std::to_string((uint32_t)named_cert_p->grant.current()));
 
     #ifdef _WIN32
       tree.put("root.VirtualDisplayCapable", true);
-      if (!!(named_cert_p->perm & PERM::_all_actions)) {
+      if (!!(named_cert_p->grant.current() & PERM::_all_actions)) {
         tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK);
       } else {
         tree.put("root.VirtualDisplayDriverReady", true);
@@ -1017,6 +1100,7 @@ namespace nvhttp {
   }
 
   nlohmann::json get_all_clients() {
+    std::lock_guard authorization_lock(rtsp_stream::authorization_mutex);
     nlohmann::json named_cert_nodes = nlohmann::json::array();
     client_t &client = client_root;
     std::list<std::string> connected_uuids = rtsp_stream::get_all_session_uuids();
@@ -1026,7 +1110,7 @@ namespace nvhttp {
       named_cert_node["name"] = named_cert->name;
       named_cert_node["uuid"] = named_cert->uuid;
       named_cert_node["display_mode"] = named_cert->display_mode;
-      named_cert_node["perm"] = static_cast<uint32_t>(named_cert->perm);
+      named_cert_node["perm"] = static_cast<uint32_t>(named_cert->grant.current());
       named_cert_node["enable_legacy_ordering"] = named_cert->enable_legacy_ordering;
       named_cert_node["allow_client_commands"] = named_cert->allow_client_commands;
       named_cert_node["always_use_virtual_display"] = named_cert->always_use_virtual_display;
@@ -1088,7 +1172,7 @@ namespace nvhttp {
     apps.put("<xmlattr>.status_code", 200);
 
     auto named_cert_p = get_verified_cert(request);
-    if (!!(named_cert_p->perm & PERM::_all_actions)) {
+    if (!!(named_cert_p->grant.current() & PERM::_all_actions)) {
       auto current_appid = proc::proc.running();
       auto should_hide_inactive_apps = config::input.enable_input_only_mode && current_appid > 0 && current_appid != proc::input_only_app_id;
 
@@ -1135,7 +1219,7 @@ namespace nvhttp {
         apps.push_back(std::make_pair("App", std::move(app_node)));
       }
     } else {
-      BOOST_LOG(debug) << "Permission ListApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+      BOOST_LOG(debug) << "Permission ListApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       pt::ptree app_node;
 
@@ -1171,25 +1255,14 @@ namespace nvhttp {
     auto appid = util::from_view(appid_str);
     auto current_appid = proc::proc.running();
     auto current_app_uuid = proc::proc.get_running_app_uuid();
-    bool is_input_only = config::input.enable_input_only_mode && (appid == proc::input_only_app_id || (appuuid_str == REMOTE_INPUT_UUID));
+    const app_selector_t requested {appid, appuuid_str};
+    const bool is_input_only = config::input.enable_input_only_mode && requested.matches(proc::input_only_app_id, REMOTE_INPUT_UUID);
+    const bool terminate = requested.matches(config::input.enable_input_only_mode ? proc::terminate_app_id : -1, TERMINATE_APP_UUID);
+    const bool same_app = requested.matches(current_appid, current_app_uuid);
 
     auto named_cert_p = get_verified_cert(request);
-    auto perm = PERM::launch;
-
-    BOOST_LOG(verbose) << "Launching app [" << appid_str << "] with UUID [" << appuuid_str << "]";
-    // BOOST_LOG(verbose) << "QS: " << request->query_string;
-
-    // If we have already launched an app, we should allow clients with view permission to join the input only or current app's session.
-    if (
-      current_appid > 0
-      && (appuuid_str != TERMINATE_APP_UUID || appid != proc::terminate_app_id)
-      && (is_input_only || appid == current_appid || (!appuuid_str.empty() && appuuid_str == current_app_uuid))
-    ) {
-      perm = PERM::_allow_view;
-    }
-
-    if (!(named_cert_p->perm & perm)) {
-      BOOST_LOG(debug) << "Permission LaunchApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+    if (!crypto::may_launch(named_cert_p->grant.current(), current_appid > 0, same_app, is_input_only, terminate)) {
+      BOOST_LOG(debug) << "Permission LaunchApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 403);
@@ -1211,11 +1284,7 @@ namespace nvhttp {
     }
 
     if (!is_input_only) {
-      // Special handling for the "terminate" app
-      if (
-        (config::input.enable_input_only_mode && appid == proc::terminate_app_id)
-        || appuuid_str == TERMINATE_APP_UUID
-      ) {
+      if (terminate) {
         proc::proc.terminate();
 
         tree.put("root.resume", 0);
@@ -1241,11 +1310,11 @@ namespace nvhttp {
       }
     }
 
-    host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
-    auto launch_session = make_launch_session(host_audio, is_input_only, args, named_cert_p);
+    const bool requested_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+    auto launch_session = make_launch_session(requested_audio, is_input_only, args, named_cert_p);
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+    if (!rtsp_encryption_allowed(*launch_session, encryption_mode)) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
 
       tree.put("root.<xmlattr>.status_code", 403);
@@ -1255,6 +1324,7 @@ namespace nvhttp {
       return;
     }
 
+    host_audio = requested_audio;
     bool no_active_sessions = rtsp_stream::session_count() == 0;
 
     if (is_input_only) {
@@ -1272,7 +1342,7 @@ namespace nvhttp {
         }
       }
     } else if (appid > 0 || !appuuid_str.empty()) {
-      if (appid == current_appid || (!appuuid_str.empty() && appuuid_str == current_app_uuid)) {
+      if (same_app) {
         // We're basically resuming the same app
 
         BOOST_LOG(debug) << "Resuming app [" << proc::proc.get_last_run_app_name() << "] from launch app path...";
@@ -1310,7 +1380,7 @@ namespace nvhttp {
           return;
         }
 
-        if (!app_iter->allow_client_commands) {
+        if (!app_iter->allow_client_commands || !named_cert_p->allow_client_commands) {
           launch_session->client_do_cmds.clear();
           launch_session->client_undo_cmds.clear();
         }
@@ -1362,8 +1432,8 @@ namespace nvhttp {
     });
 
     auto named_cert_p = get_verified_cert(request);
-    if (!(named_cert_p->perm & PERM::_allow_view)) {
-      BOOST_LOG(debug) << "Permission ViewApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+    if (!named_cert_p->grant.may_stream()) {
+      BOOST_LOG(debug) << "Permission ViewApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 403);
@@ -1397,10 +1467,23 @@ namespace nvhttp {
     // so we should use it if it's present in the args and there are
     // no active sessions we could be interfering with.
     const bool no_active_sessions {rtsp_stream::session_count() == 0};
+    bool requested_audio = host_audio;
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
-      host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+      requested_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
-    auto launch_session = make_launch_session(host_audio, false, args, named_cert_p);
+    auto launch_session = make_launch_session(requested_audio, false, args, named_cert_p);
+    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
+    if (!rtsp_encryption_allowed(*launch_session, encryption_mode)) {
+      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
+
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
+      tree.put("root.gamesession", 0);
+
+      return;
+    }
+
+    host_audio = requested_audio;
 
     if (!proc::proc.allow_client_commands || !named_cert_p->allow_client_commands) {
       launch_session->client_do_cmds.clear();
@@ -1428,17 +1511,6 @@ namespace nvhttp {
 
         return;
       }
-    }
-
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
-
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
-
-      return;
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1473,8 +1545,8 @@ namespace nvhttp {
     });
 
     auto named_cert_p = get_verified_cert(request);
-    if (!(named_cert_p->perm & PERM::launch)) {
-      BOOST_LOG(debug) << "Permission CancelApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+    if (!(named_cert_p->grant.current() & PERM::launch)) {
+      BOOST_LOG(debug) << "Permission CancelApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 403);
@@ -1506,8 +1578,8 @@ namespace nvhttp {
 
     auto named_cert_p = get_verified_cert(request);
 
-    if (!(named_cert_p->perm & PERM::_all_actions)) {
-      BOOST_LOG(debug) << "Permission Get AppAsset denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+    if (!(named_cert_p->grant.current() & PERM::_all_actions)) {
+      BOOST_LOG(debug) << "Permission Get AppAsset denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       fg.disable();
       response->write(SimpleWeb::StatusCode::client_error_unauthorized);
@@ -1532,11 +1604,8 @@ namespace nvhttp {
 
     auto named_cert_p = get_verified_cert(request);
 
-    if (
-      !(named_cert_p->perm & PERM::_allow_view)
-      || !(named_cert_p->perm & PERM::clipboard_read)
-    ) {
-      BOOST_LOG(debug) << "Permission Read Clipboard denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+    if (!named_cert_p->grant.allows_stream_action(PERM::clipboard_read)) {
+      BOOST_LOG(debug) << "Permission Read Clipboard denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       response->write(SimpleWeb::StatusCode::client_error_unauthorized);
       response->close_connection_after_response = true;
@@ -1580,11 +1649,8 @@ namespace nvhttp {
 
     auto named_cert_p = get_verified_cert(request);
 
-    if (
-      !(named_cert_p->perm & PERM::_allow_view)
-      || !(named_cert_p->perm & PERM::clipboard_set)
-    ) {
-      BOOST_LOG(debug) << "Permission Write Clipboard denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
+    if (!named_cert_p->grant.allows_stream_action(PERM::clipboard_set)) {
+      BOOST_LOG(debug) << "Permission Write Clipboard denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->grant.current() << ")";
 
       response->write(SimpleWeb::StatusCode::client_error_unauthorized);
       response->close_connection_after_response = true;
@@ -1663,6 +1729,7 @@ namespace nvhttp {
 
     // Verify certificates after establishing connection
     https_server.verify = [](req_https_t req, SSL *ssl) {
+      std::lock_guard authorization_lock(rtsp_stream::authorization_mutex);
       crypto::x509_t x509 {
 #if OPENSSL_VERSION_MAJOR >= 3
         SSL_get1_peer_certificate(ssl)
@@ -1720,7 +1787,6 @@ namespace nvhttp {
 
     https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
-    https_server.resource["^/pair$"]["GET"] = pair<SunshineHTTPS>;
     https_server.resource["^/applist$"]["GET"] = applist;
     https_server.resource["^/appasset$"]["GET"] = appasset;
     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) {
@@ -1733,6 +1799,22 @@ namespace nvhttp {
     https_server.resource["^/actions/clipboard$"]["GET"] = getClipboard;
     https_server.resource["^/actions/clipboard$"]["POST"] = setClipboard;
 
+    // Recheck enrollment for requests on pre-existing TLS connections.
+    for (auto &[route, methods] : https_server.resource) {
+      for (auto &[method, handler] : methods) {
+        handler = [action = handler](auto response, auto request) {
+          std::lock_guard lock(rtsp_stream::authorization_mutex);
+          const auto &clients = client_root.named_devices;
+          if (std::find(clients.begin(), clients.end(), request->userp) == clients.end()) {
+            response->write(SimpleWeb::StatusCode::client_error_forbidden);
+            return;
+          }
+          action(response, request);
+        };
+      }
+    }
+
+    https_server.resource["^/pair$"]["GET"] = pair<SunshineHTTPS>;
     https_server.config.reuse_address = true;
     https_server.config.address = net::af_to_any_address_string(address_family);
     https_server.config.port = port_https;
@@ -1765,16 +1847,17 @@ namespace nvhttp {
     // Wait for any event
     shutdown_event->view();
 
-    map_id_sess.clear();
-
     https_server.stop();
     http_server.stop();
 
     ssl.join();
     tcp.join();
+    std::lock_guard lock(pairing_mutex);
+    map_id_sess.clear();
   }
 
   std::string request_otp(const std::string& passphrase, const std::string& deviceName) {
+    std::lock_guard lock(pairing_mutex);
     if (passphrase.size() < 4) {
       return "";
     }
@@ -1787,13 +1870,17 @@ namespace nvhttp {
     return one_time_pin;
   }
 
-  void
+  bool
   erase_all_clients() {
+    std::lock_guard authorization_lock(rtsp_stream::authorization_mutex);
+    for (auto &device : client_root.named_devices) {
+      device->grant.revoke();
+      rtsp_stream::revoke_sessions(device->uuid);
+    }
     client_t client;
     client_root = client;
     cert_chain.clear();
-    save_state();
-    load_state();
+    return save_state();
   }
 
   void stop_session(stream::session_t& session, bool graceful) {
@@ -1813,19 +1900,6 @@ namespace nvhttp {
     return false;
   }
 
-  void update_session_info(stream::session_t& session, const std::string& name, const crypto::PERM newPerm) {
-    stream::session::update_device_info(session, name, newPerm);
-  }
-
-  bool find_and_udpate_session_info(const std::string& uuid, const std::string& name, const crypto::PERM newPerm) {
-    auto session = rtsp_stream::find_session(uuid);
-    if (session) {
-      update_session_info(*session, name, newPerm);
-      return true;
-    }
-    return false;
-  }
-
   bool update_device_info(
     const std::string& uuid,
     const std::string& name,
@@ -1835,24 +1909,38 @@ namespace nvhttp {
     const crypto::PERM newPerm,
     const bool enable_legacy_ordering,
     const bool allow_client_commands,
-    const bool always_use_virtual_display
+    const bool always_use_virtual_display,
+    const bool confirm_full_access
   ) {
-    find_and_udpate_session_info(uuid, name, newPerm);
+    std::lock_guard lock(rtsp_stream::authorization_mutex);
 
     client_t &client = client_root;
     auto it = client.named_devices.begin();
     for (; it != client.named_devices.end(); ++it) {
       auto named_cert_p = *it;
       if (named_cert_p->uuid == uuid) {
-        named_cert_p->name = name;
-        named_cert_p->display_mode = display_mode;
-        named_cert_p->perm = newPerm;
-        named_cert_p->do_cmds = do_cmds;
-        named_cert_p->undo_cmds = undo_cmds;
-        named_cert_p->enable_legacy_ordering = enable_legacy_ordering;
-        named_cert_p->allow_client_commands = allow_client_commands;
-        named_cert_p->always_use_virtual_display = always_use_virtual_display;
-        save_state();
+        if (!crypto::grant_confirmed(named_cert_p->grant.current(), newPerm, confirm_full_access)) {
+          return false;
+        }
+        // Replace the identity so a pre-edit TLS connection cannot use new grants.
+        auto replacement = std::make_shared<crypto::named_cert_t>(*named_cert_p);
+        replacement->name = name;
+        replacement->display_mode = display_mode;
+        replacement->grant = crypto::client_grant_t {newPerm};
+        replacement->do_cmds = do_cmds;
+        replacement->undo_cmds = undo_cmds;
+        replacement->enable_legacy_ordering = enable_legacy_ordering;
+        replacement->allow_client_commands = allow_client_commands;
+        replacement->always_use_virtual_display = always_use_virtual_display;
+        named_cert_p->grant.revoke();
+        rtsp_stream::revoke_sessions(uuid);
+        *it = std::move(replacement);
+        rebuild_cert_chain();
+        if (!save_state()) {
+          // Do not grant new access after a failed write or restore revoked access.
+          (*it)->grant.revoke();
+          return false;
+        }
         return true;
       }
     }
@@ -1861,10 +1949,12 @@ namespace nvhttp {
   }
 
   bool unpair_client(const std::string_view uuid) {
+    std::lock_guard authorization_lock(rtsp_stream::authorization_mutex);
     bool removed = false;
     client_t &client = client_root;
     for (auto it = client.named_devices.begin(); it != client.named_devices.end();) {
       if ((*it)->uuid == uuid) {
+        (*it)->grant.revoke();
         it = client.named_devices.erase(it);
         removed = true;
       } else {
@@ -1872,20 +1962,17 @@ namespace nvhttp {
       }
     }
 
-    save_state();
-    load_state();
-
     if (removed) {
-      auto session = rtsp_stream::find_session(uuid);
-      if (session) {
-        stop_session(*session, true);
-      }
+      rebuild_cert_chain();
+      rtsp_stream::revoke_sessions(uuid);
+      const bool saved = save_state();
 
       if (client.named_devices.empty()) {
         proc::proc.terminate();
       }
+      return saved;
     }
 
-    return removed;
+    return false;
   }
 }  // namespace nvhttp

@@ -306,7 +306,8 @@ int main(int argc, char *argv[]) {
       lifetime::debug_trap();
     };
 
-    proc::proc.terminate();
+    // Run app cleanup without reloading apps and probing the optional driver during shutdown.
+    proc::proc.terminate(false, false);
 
     force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 

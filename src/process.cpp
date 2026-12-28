@@ -81,7 +81,8 @@ namespace proc {
   class deinit_t: public platf::deinit_t {
   public:
     ~deinit_t() {
-      proc.terminate();
+      // Teardown must not retry SudoVDA discovery while SCM waits for the host to exit.
+      proc.terminate(false, false);
     }
   };
 
@@ -1568,8 +1569,14 @@ namespace proc {
     }
 
   #ifdef _WIN32
+    // A normal desktop install may never have had a SudoVDA interface. Do
+    // not block startup or a client's cancel request on driver retries.
+    const bool absent = vDisplayDriverStatus != VDISPLAY::DRIVER_STATUS::OK && VDISPLAY::isVDisplayDeviceAbsent();
+    if (absent) {
+      vDisplayDriverStatus = VDISPLAY::DRIVER_STATUS::FAILED;
+    }
     size_t fail_count = 0;
-    while (fail_count < 5 && vDisplayDriverStatus != VDISPLAY::DRIVER_STATUS::OK) {
+    while (!absent && fail_count < 5 && vDisplayDriverStatus != VDISPLAY::DRIVER_STATUS::OK) {
       initVDisplayDriver();
       if (vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
         break;

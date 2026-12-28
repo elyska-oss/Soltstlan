@@ -6,7 +6,11 @@
 
 // standard includes
 #include <atomic>
+#include <iosfwd>
+#include <string_view>
+#include <unordered_map>
 #include <memory>
+#include <mutex>
 #include <list>
 
 // local includes
@@ -25,6 +29,10 @@ namespace stream {
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;
 
+  // Serialize enrollment changes with HTTPS actions and RTSP admission.
+  inline std::mutex authorization_mutex;
+  void revoke_sessions(std::string_view uuid);
+
   struct launch_session_t {
     uint32_t id;
 
@@ -36,7 +44,7 @@ namespace rtsp_stream {
 
     std::string device_name;
     std::string unique_id;
-    crypto::PERM perm;
+    crypto::client_grant_t grant;
 
     bool input_only;
     bool host_audio;
@@ -62,6 +70,13 @@ namespace rtsp_stream {
     GUID display_guid{};
   #endif
   };
+
+  // SDP attribute views borrow the ANNOUNCE payload for the request lifetime.
+  using sdp_attributes_t = std::unordered_map<std::string_view, std::string_view>;
+  void describe_encryption(std::ostream &out, int encryption_mode);
+  sdp_attributes_t parse_announce_attributes(std::string_view payload);
+  std::uint32_t announced_encryption(const sdp_attributes_t &args);
+  bool media_encryption_allowed(int mode, const launch_session_t &session, std::uint32_t enabled);
 
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
 

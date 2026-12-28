@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -528,7 +529,7 @@ namespace config {
     {},  // audio_sink
     {},  // virtual_sink
     true,  // stream audio
-    true,  // install_steam_drivers
+    false,  // install_steam_drivers
     true, // keep_sink_default
     true, // auto_capture
   };
@@ -540,12 +541,12 @@ namespace config {
 
     20,  // fecPercentage
 
-    ENCRYPTION_MODE_NEVER,  // lan_encryption_mode
-    ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
+    ENCRYPTION_MODE_MANDATORY,  // lan_encryption_mode
+    ENCRYPTION_MODE_MANDATORY,  // wan_encryption_mode
   };
 
   nvhttp_t nvhttp {
-    "lan",  // origin web manager
+    "pc",  // origin web manager
 
     PRIVATE_KEY_FILE,
     CERTIFICATE_FILE,
@@ -1093,6 +1094,52 @@ namespace config {
     return opts;
   }
 
+  void apply_network_security(std::unordered_map<std::string, std::string> &vars, nvhttp_t &web, stream_t &media, sunshine_t &host) {
+    // A trailing annotation must never opt a host into wider access.
+    for (auto key : {"origin_web_ui_allowed", "lan_encryption_mode", "wan_encryption_mode", "upnp", "port"}) {
+      if (auto it = vars.find(key); it != vars.end()) {
+        auto &value = it->second;
+        value = value.substr(0, value.find('#'));
+        value.erase(value.find_last_not_of(" \t") + 1);
+      }
+    }
+    string_restricted_f(vars, "origin_web_ui_allowed", web.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+
+    // Accept legacy quoted and hexadecimal integers, but never interpret
+    // an incomplete value as permission to turn encryption off.
+    const auto network_integer = [](std::string_view text) -> int {
+      if (text.size() >= 2 && text.front() == '"' && text.back() == '"') {
+        text = text.substr(1, text.size() - 2);
+      }
+      const int base = text.starts_with("0x"sv) ? 16 : 10;
+      if (base == 16) {
+        text.remove_prefix(2);
+      }
+      unsigned value {};
+      const auto end = text.data() + text.size();
+      const auto parsed = std::from_chars(text.data(), end, value, base);
+      return parsed.ec == std::errc {} && parsed.ptr == end && value <= 65535 ? static_cast<int>(value) : -1;
+    };
+    const auto encryption_mode = [&](std::string_view text) {
+      const auto mode = network_integer(text);
+      return mode >= ENCRYPTION_MODE_NEVER && mode <= ENCRYPTION_MODE_MANDATORY ? mode : ENCRYPTION_MODE_MANDATORY;
+    };
+    int_f(vars, "lan_encryption_mode", media.lan_encryption_mode, encryption_mode);
+    int_f(vars, "wan_encryption_mode", media.wan_encryption_mode, encryption_mode);
+
+    int port = host.port;
+    int_f(vars, "port", port, network_integer);
+    if (port >= 1024 + nvhttp::PORT_HTTPS && port <= 65535 - rtsp_stream::RTSP_SETUP_PORT) {
+      host.port = static_cast<std::uint16_t>(port);
+    }
+
+    std::string upnp;
+    string_restricted_f(vars, "upnp", upnp, {"enabled"sv, "enable"sv, "true"sv, "on"sv, "yes"sv, "1"sv});
+    if (!upnp.empty()) {
+      host.flags[config::flag::UPNP].flip();
+    }
+  }
+
   void apply_config(std::unordered_map<std::string, std::string> &&vars) {
 #ifndef __ANDROID__
     // TODO: Android can possibly support this
@@ -1238,16 +1285,13 @@ namespace config {
     bool_f(vars, "keep_sink_default", audio.keep_default);
     bool_f(vars, "auto_capture_sink", audio.auto_capture);
 
-    string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+    apply_network_security(vars, nvhttp, stream, sunshine);
 
     int to = -1;
     int_between_f(vars, "ping_timeout", to, {-1, std::numeric_limits<int>::max()});
     if (to != -1) {
       stream.ping_timeout = std::chrono::milliseconds(to);
     }
-
-    int_between_f(vars, "lan_encryption_mode", stream.lan_encryption_mode, {0, 2});
-    int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
 
     path_f(vars, "file_apps", stream.file_apps);
     int_between_f(vars, "fec_percentage", stream.fec_percentage, {1, 255});
@@ -1308,18 +1352,7 @@ namespace config {
     bool_f(vars, "legacy_ordering", sunshine.legacy_ordering);
     bool_f(vars, "forward_rumble", input.forward_rumble);
 
-    int port = sunshine.port;
-    int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
-    sunshine.port = (std::uint16_t) port;
-
     string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});
-
-    bool upnp = false;
-    bool_f(vars, "upnp"s, upnp);
-
-    if (upnp) {
-      config::sunshine.flags[config::flag::UPNP].flip();
-    }
 
     string_restricted_f(vars, "locale", config::sunshine.locale, {
                                                                    "bg"sv,  // Bulgarian

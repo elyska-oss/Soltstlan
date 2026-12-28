@@ -69,27 +69,30 @@ namespace http {
   }
 
   int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
-    nlohmann::json outputTree;
-
-    if (fs::exists(file)) {
-      try {
+    std::lock_guard file_lock(state_file_mutex);
+    try {
+      auto outputTree = nlohmann::json::object();
+      if (fs::exists(file)) {
         std::ifstream in(file);
         in >> outputTree;
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read user credentials: "sv << e.what();
-        return -1;
+        if (!outputTree.is_object()) {
+          BOOST_LOG(error) << "Cannot update malformed credential state"sv;
+          return -1;
+        }
       }
-    }
 
-    auto salt = crypto::rand_alphabet(16);
-    outputTree["username"] = username;
-    outputTree["salt"] = salt;
-    outputTree["password"] = util::hex(crypto::hash(password + salt)).to_string();
-    try {
-      std::ofstream out(file);
-      out << outputTree.dump(4);  // Pretty-print with an indent of 4 spaces.
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
+      auto salt = crypto::rand_alphabet(16);
+      outputTree["username"] = username;
+      outputTree["salt"] = salt;
+      outputTree["password"] = util::hex(crypto::hash(password + salt)).to_string();
+      const auto serialized = outputTree.dump(4);
+      std::ofstream out;
+      out.exceptions(std::ios::failbit | std::ios::badbit);
+      out.open(file);
+      out << serialized;
+      out.close();
+    } catch (const std::exception &) {
+      BOOST_LOG(error) << "Could not update credentials. Check the state file and directory permissions."sv;
       return -1;
     }
 
@@ -98,6 +101,7 @@ namespace http {
   }
 
   bool user_creds_exist(const std::string &file) {
+    std::lock_guard file_lock(state_file_mutex);
     if (!fs::exists(file)) {
       return false;
     }
@@ -116,6 +120,7 @@ namespace http {
   }
 
   int reload_user_creds(const std::string &file) {
+    std::lock_guard file_lock(state_file_mutex);
     pt::ptree inputTree;
     try {
       pt::read_json(file, inputTree);
@@ -134,6 +139,10 @@ namespace http {
     fs::path cert_path = cert;
 
     auto creds = crypto::gen_creds("Sunshine Gamestream Host"sv, 2048);
+    if (creds.x509.empty() || creds.pkey.empty()) {
+      BOOST_LOG(error) << "Failed to generate host credentials"sv;
+      return -1;
+    }
 
     auto pkey_dir = pkey_path;
     auto cert_dir = cert_path;

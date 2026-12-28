@@ -23,6 +23,7 @@ extern "C" {
 #include "config.h"
 #include "globals.h"
 #include "input.h"
+#include "input_validation.h"
 #include "logging.h"
 #include "platform/common.h"
 #include "thread_pool.h"
@@ -260,24 +261,6 @@ namespace input {
       << "--end mouse hscroll packet--"sv;
   }
 
-  void print(PNV_KEYBOARD_PACKET packet) {
-    BOOST_LOG(debug)
-      << "--begin keyboard packet--"sv << std::endl
-      << "keyAction ["sv << util::hex(packet->header.magic).to_string_view() << ']' << std::endl
-      << "keyCode ["sv << util::hex(packet->keyCode).to_string_view() << ']' << std::endl
-      << "modifiers ["sv << util::hex(packet->modifiers).to_string_view() << ']' << std::endl
-      << "flags ["sv << util::hex(packet->flags).to_string_view() << ']' << std::endl
-      << "--end keyboard packet--"sv;
-  }
-
-  void print(PNV_UNICODE_PACKET packet) {
-    std::string text(packet->text, util::endian::big(packet->header.size) - sizeof(packet->header.magic));
-    BOOST_LOG(debug)
-      << "--begin unicode packet--"sv << std::endl
-      << "text ["sv << text << ']' << std::endl
-      << "--end unicode packet--"sv;
-  }
-
   void print(PNV_MULTI_CONTROLLER_PACKET packet) {
     // Moonlight spams controller packet even when not necessary
     BOOST_LOG(verbose)
@@ -412,10 +395,8 @@ namespace input {
         break;
       case KEY_DOWN_EVENT_MAGIC:
       case KEY_UP_EVENT_MAGIC:
-        print((PNV_KEYBOARD_PACKET) payload);
-        break;
       case UTF8_TEXT_EVENT_MAGIC:
-        print((PNV_UNICODE_PACKET) payload);
+        // Never retain typed credentials in diagnostics.
         break;
       case MULTI_CONTROLLER_MAGIC_GEN5:
         print((PNV_MULTI_CONTROLLER_PACKET) payload);
@@ -1478,7 +1459,7 @@ namespace input {
    * @brief Called on a thread pool thread to process an input message.
    * @param input The input context pointer.
    */
-  void passthrough_next_message(std::shared_ptr<input_t> input) {
+  void passthrough_next_message(std::shared_ptr<input_t> input, crypto::client_grant_t grant) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
     std::vector<uint8_t> entry;
     PNV_INPUT_HEADER payload;
@@ -1517,6 +1498,10 @@ namespace input {
           i++;
         }
       }
+    }
+
+    if (!grant.may_stream()) {
+      return;
     }
 
     // Print the final input packet
@@ -1576,71 +1561,16 @@ namespace input {
    * @param input The input context pointer.
    * @param input_data The input message.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const crypto::PERM& permission) {
-    // No input permissions at all
-    if (!(permission & crypto::PERM::_all_inputs)) {
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const crypto::client_grant_t &grant) {
+    if (!validate_input_packet(input_data, grant)) {
       return;
-    }
-
-    // Have some input permission
-    // Otherwise have all input permission
-    if ((permission & crypto::PERM::_all_inputs) != crypto::PERM::_all_inputs) {
-      PNV_INPUT_HEADER payload = (PNV_INPUT_HEADER)input_data.data();
-
-      // Check permission
-      switch (util::endian::little(payload->magic)) {
-        case MULTI_CONTROLLER_MAGIC_GEN5:
-        case SS_CONTROLLER_ARRIVAL_MAGIC:
-        case SS_CONTROLLER_TOUCH_MAGIC:
-        case SS_CONTROLLER_MOTION_MAGIC:
-        case SS_CONTROLLER_BATTERY_MAGIC:
-          if (!(permission & crypto::PERM::input_controller)) {
-            return;
-          } else {
-            break;
-          }
-        case MOUSE_MOVE_REL_MAGIC_GEN5:
-        case MOUSE_MOVE_ABS_MAGIC:
-        case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
-        case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
-        case SCROLL_MAGIC_GEN5:
-        case SS_HSCROLL_MAGIC:
-          if (!(permission & crypto::PERM::input_mouse)) {
-            return;
-          } else {
-            break;
-          }
-        case KEY_DOWN_EVENT_MAGIC:
-        case KEY_UP_EVENT_MAGIC:
-        case UTF8_TEXT_EVENT_MAGIC:
-          if (!(permission & crypto::PERM::input_kbd)) {
-            return;
-          } else {
-            break;
-          }
-        case SS_TOUCH_MAGIC:
-          if (!(permission & crypto::PERM::input_touch)) {
-            return;
-          } else {
-            break;
-          }
-        case SS_PEN_MAGIC:
-          if (!(permission & crypto::PERM::input_pen)) {
-            return;
-          } else {
-            break;
-          }
-        default:
-          // Unknown input event
-          return;
-      }
     }
 
     {
       std::lock_guard<std::mutex> lg(input->input_queue_lock);
       input->input_queue.push_back(std::move(input_data));
     }
-    task_pool.push(passthrough_next_message, input);
+    task_pool.push(passthrough_next_message, input, grant);
   }
 
   void reset(std::shared_ptr<input_t> &input) {

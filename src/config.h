@@ -164,6 +164,10 @@ namespace config {
   constexpr int ENCRYPTION_MODE_OPPORTUNISTIC = 1;  // Use video encryption if available, but stream without it if not supported
   constexpr int ENCRYPTION_MODE_MANDATORY = 2;  // Always use video encryption and refuse clients that can't encrypt
 
+  constexpr bool stream_encryption_allowed(int mode, bool rtsp, bool audio, bool video) {
+    return mode != ENCRYPTION_MODE_MANDATORY || (rtsp && audio && video);
+  }
+
   struct stream_t {
     std::chrono::milliseconds ping_timeout;
 
@@ -297,6 +301,7 @@ namespace config {
   extern input_t input;
   extern sunshine_t sunshine;
 
+  void apply_network_security(std::unordered_map<std::string, std::string> &vars, nvhttp_t &web, stream_t &media, sunshine_t &host);
   int parse(int argc, char *argv[]);
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
 }  // namespace config

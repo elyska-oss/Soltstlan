@@ -31,6 +31,7 @@ namespace VDISPLAY {
 	bool setDisplayHDRByName(const wchar_t* displayName, bool enableAdvancedColor);
 
 	void closeVDisplayDevice();
+	bool isVDisplayDeviceAbsent();
 	DRIVER_STATUS openVDisplayDevice();
 	bool startPingThread(std::function<void()> failCb);
 	bool setRenderAdapterByName(const std::wstring& adapterName);

@@ -2,6 +2,8 @@
  * @file src/crypto.cpp
  * @brief Definitions for cryptography functions.
  */
+#include <unordered_map>
+
 // lib includes
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
@@ -11,6 +13,24 @@
 
 namespace crypto {
   using asn1_string_t = util::safe_ptr<ASN1_STRING, ASN1_STRING_free>;
+
+  void normalize_clients(std::vector<p_named_cert_t> &devices) {
+    std::unordered_map<std::string, p_named_cert_t> identities;
+    std::erase_if(devices, [&](auto &device) {
+      auto leaf = x509(device->cert);
+      if (!leaf) {
+        return true;
+      }
+      device->cert = pem(leaf);
+      auto [entry, inserted] = identities.emplace(device->cert, device);
+      if (!inserted) {
+        // Conflicting device records need fresh administrator approval.
+        entry->second->grant.revoke();
+        entry->second->allow_client_commands = false;
+      }
+      return !inserted;
+    });
+  }
 
   cert_chain_t::cert_chain_t():
       _certs {}, _cert_ctx { X509_STORE_CTX_new() } {
@@ -53,8 +73,14 @@ namespace crypto {
    * @return nullptr if the certificate is valid, otherwise an error string.
    */
   const char * cert_chain_t::verify(x509_t::element_type *cert, p_named_cert_t& named_cert_out) {
-    int err_code = 0;
+    named_cert_out.reset();
+    int err_code = X509_V_ERR_CERT_REJECTED;
     for (auto &[named_cert_p, x509_store] : _certs) {
+      // Pairing authorizes this leaf only, never certificates issued by it.
+      auto enrolled = x509(named_cert_p->cert);
+      if (!cert || !enrolled || X509_cmp(cert, enrolled.get()) != 0) {
+        continue;
+      }
       auto fg = util::fail_guard([this]() {
         X509_STORE_CTX_cleanup(_cert_ctx.get());
       });
@@ -380,12 +406,17 @@ namespace crypto {
   }
 
   std::string_view signature(const x509_t &x) {
-    // X509_ALGOR *_ = nullptr;
-
     const ASN1_BIT_STRING *asn1 = nullptr;
     X509_get0_signature(&asn1, nullptr, x.get());
-
-    return {(const char *) asn1->data, (std::size_t) asn1->length};
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+    const auto length = asn1 ? ASN1_STRING_get_length(asn1) : 0;
+#else
+    const auto length = asn1 ? ASN1_STRING_length(asn1) : 0;
+#endif
+    if (length <= 0) {
+      return {};
+    }
+    return {reinterpret_cast<const char *>(ASN1_STRING_get0_data(asn1)), static_cast<std::size_t>(length)};
   }
 
   std::string rand(std::size_t bytes) {
@@ -426,9 +457,11 @@ namespace crypto {
     pkey_ctx_t ctx {EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr)};
     pkey_t pkey;
 
-    EVP_PKEY_keygen_init(ctx.get());
-    EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), key_bits);
-    EVP_PKEY_keygen(ctx.get(), &pkey);
+    if (!x509 || !ctx || EVP_PKEY_keygen_init(ctx.get()) <= 0 ||
+        EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), key_bits) <= 0 ||
+        EVP_PKEY_keygen(ctx.get(), &pkey) <= 0) {
+      return {};
+    }
 
     X509_set_version(x509.get(), 2);
 
@@ -453,13 +486,15 @@ namespace crypto {
     X509_set1_notAfter(x509.get(), not_after.get());
 #endif
 
-    X509_set_pubkey(x509.get(), pkey.get());
-
-    auto name = X509_get_subject_name(x509.get());
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const std::uint8_t *) cn.data(), cn.size(), -1, 0);
-
-    X509_set_issuer_name(x509.get(), name);
-    X509_sign(x509.get(), pkey.get(), EVP_sha256());
+    // OpenSSL 4 exposes the certificate's existing subject as read-only.
+    util::safe_ptr<X509_NAME, X509_NAME_free> name {X509_NAME_new()};
+    if (!name || X509_set_pubkey(x509.get(), pkey.get()) != 1 ||
+        X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(cn.data()), cn.size(), -1, 0) != 1 ||
+        X509_set_subject_name(x509.get(), name.get()) != 1 ||
+        X509_set_issuer_name(x509.get(), name.get()) != 1 ||
+        X509_sign(x509.get(), pkey.get(), EVP_sha256()) <= 0) {
+      return {};
+    }
 
     return {pem(x509), pem(pkey)};
   }

@@ -364,7 +364,7 @@
     "vt_software_allowed": "許可",
     "vt_software_forced": "強制的に",
     "wan_encryption_mode": "WAN暗号化モード",
-    "wan_encryption_mode_1": "サポートされているクライアントで有効になっています（デフォルト）",
+    "wan_encryption_mode_1": "サポートされているクライアントで有効になっています",
     "wan_encryption_mode_2": "すべてのクライアントに必要です",
     "wan_encryption_mode_desc": "これは、インターネット経由でストリーミングする際に暗号化がいつ使用されるかを決定します。特に強力なホストやクライアントでは、暗号化によりストリーミングパフォーマンスが低下します。"
   },

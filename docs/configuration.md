@@ -13,6 +13,8 @@ Use the Soltstlan web UI to edit settings. On Windows, the service reads
 you can pass a configuration file path as the first argument. The default
 `apps.json`, credentials and state paths remain relative to the host configuration directory.
 
+For a trusted LAN, merge the [secure example](examples/soltstlan-lan.conf) after reading the [migration guide](security-hardening.md#upgrading-an-existing-host).
+
 **Default Config Directory**
 
 | OS      | Location                                        |
@@ -874,15 +876,15 @@ Forward controller rumble events to clients. Enabled by default.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Installs the Steam Streaming Speakers driver (if Steam is installed) to support surround sound and muting
-            host audio.
-            @note{This option is only supported on Windows.}
+            On Windows, enable this option to allow machine-wide installation of the Steam Streaming Speakers
+            driver from a local Steam installation for surround sound and host muting.
+            @note{Upgrades preserve explicit settings. Disabling installation leaves existing drivers and audio streaming settings unchanged.}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            enabled
+            disabled
             @endcode</td>
     </tr>
     <tr>
@@ -1513,7 +1515,7 @@ Double the virtual display refresh rate while keeping the requested stream frame
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Soltstlan will attempt to open ports for streaming over the internet.
+            Enabling UPnP requests automatic port mapping on the router. Keep it disabled on a private LAN.
         </td>
     </tr>
     <tr>
@@ -1525,7 +1527,7 @@ Double the virtual display refresh rate while keeping the requested stream frame
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            upnp = enabled
+            upnp = disabled
             @endcode</td>
     </tr>
 </table>
@@ -1569,7 +1571,10 @@ Double the virtual display refresh rate while keeping the requested stream frame
         <td>Description</td>
         <td colspan="2">
             Set the family of ports used by Soltstlan.
-            Changing this value will offset other ports as shown in config UI.
+            Changing this value offsets the streaming ports shown in the Web UI.
+            On Windows, refresh the managed firewall rules after changing the port.
+            Existing manual configurations from 1019 to 1028 remain supported for compatibility.
+            They place the HTTPS endpoint below 1024. Choose 1029 or higher for new installations.
         </td>
     </tr>
     <tr>
@@ -1596,25 +1601,25 @@ Double the virtual display refresh rate while keeping the requested stream frame
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The origin of the remote endpoint address that is not denied for HTTPS Web UI.
+            Maximum permitted source scope for the HTTPS management UI. The default binds to IPv4 loopback. Remote access also requires a separate firewall decision.
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            lan
+            pc
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            origin_web_ui_allowed = lan
+            origin_web_ui_allowed = pc
             @endcode</td>
     </tr>
     <tr>
         <td rowspan="3">Choices</td>
         <td>pc</td>
-        <td>Only localhost may access the web ui</td>
+        <td>Bind the Web UI to 127.0.0.1 only</td>
     </tr>
     <tr>
         <td>lan</td>
@@ -1654,33 +1659,33 @@ Double the virtual display refresh rate while keeping the requested stream frame
         <td>Description</td>
         <td colspan="2">
             This determines when encryption will be used when streaming over your local network.
-            @warning{Encryption can reduce streaming performance, particularly on less powerful hosts and clients.}
+            @warning{Older clients may require mode 1, which permits plaintext. Encryption can reduce streaming performance, particularly on less powerful hosts and clients.}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            0
+            2
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            lan_encryption_mode = 0
+            lan_encryption_mode = 2
             @endcode</td>
     </tr>
     <tr>
         <td rowspan="3">Choices</td>
         <td>0</td>
-        <td>encryption will not be used</td>
+        <td>Video encryption is disabled. Audio and control encryption can still be negotiated.</td>
     </tr>
     <tr>
         <td>1</td>
-        <td>encryption will be used if the client supports it</td>
+        <td>Clients may stream without encryption.</td>
     </tr>
     <tr>
         <td>2</td>
-        <td>encryption is mandatory and unencrypted connections are rejected</td>
+        <td>Encrypted RTSP setup, audio and video are required. Invalid values retain the secure default.</td>
     </tr>
 </table>
 
@@ -1691,33 +1696,33 @@ Double the virtual display refresh rate while keeping the requested stream frame
         <td>Description</td>
         <td colspan="2">
             This determines when encryption will be used when streaming over the Internet.
-            @warning{Encryption can reduce streaming performance, particularly on less powerful hosts and clients.}
+            @warning{Older clients may require mode 1, which permits plaintext. Encryption can reduce streaming performance, particularly on less powerful hosts and clients.}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            1
+            2
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            wan_encryption_mode = 1
+            wan_encryption_mode = 2
             @endcode</td>
     </tr>
     <tr>
         <td rowspan="3">Choices</td>
         <td>0</td>
-        <td>encryption will not be used</td>
+        <td>Video encryption is disabled. Audio and control encryption can still be negotiated.</td>
     </tr>
     <tr>
         <td>1</td>
-        <td>encryption will be used if the client supports it</td>
+        <td>Clients may stream without encryption.</td>
     </tr>
     <tr>
         <td>2</td>
-        <td>encryption is mandatory and unencrypted connections are rejected</td>
+        <td>Encrypted RTSP setup, audio and video are required. Invalid values retain the secure default.</td>
     </tr>
 </table>
 

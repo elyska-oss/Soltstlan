@@ -457,7 +457,7 @@ namespace rtsp_stream {
       auto socket = std::move(next_socket);
 
       auto launch_session {launch_event.view(0s)};
-      if (launch_session) {
+      if (launch_session && launch_session->grant.may_stream()) {
         // Associate the current RTSP session with this socket and start reading
         socket->session = launch_session;
         socket->read();
@@ -616,12 +616,21 @@ namespace rtsp_stream {
       return nullptr;
     }
 
+    void revoke_sessions(std::string_view uuid) {
+      auto lg = _session_slots.lock();
+      for (auto &slot : *_session_slots) {
+        if (slot && stream::session::uuid_match(*slot, uuid)) {
+          stream::session::graceful_stop(*slot);
+        }
+      }
+    }
+
     std::list<std::string>
     get_all_session_uuids() {
       std::list<std::string> uuids;
       auto lg = _session_slots.lock();
       for (auto &slot : *_session_slots) {
-        if (slot) {
+        if (slot && stream::session::state(*slot) == stream::session::state_e::RUNNING) {
           uuids.push_back(stream::session::uuid(*slot));
         }
       }
@@ -641,6 +650,10 @@ namespace rtsp_stream {
   };
 
   rtsp_server_t server {};
+
+  void revoke_sessions(std::string_view uuid) {
+    server.revoke_sessions(uuid);
+  }
 
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
     server.session_raise(std::move(launch_session));
@@ -776,6 +789,27 @@ namespace rtsp_stream {
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
+  void describe_encryption(std::ostream &out, int encryption_mode) {
+    // Always request new control stream encryption if the client supports it
+    uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
+    uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
+
+    if (encryption_mode != config::ENCRYPTION_MODE_NEVER) {
+      // Advertise support for video encryption if it's not disabled
+      encryption_flags_supported |= SS_ENC_VIDEO;
+
+      // If it's mandatory, also request it to enable use if the client
+      // didn't explicitly opt in, but it otherwise has support.
+      if (encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+        encryption_flags_requested |= SS_ENC_VIDEO | SS_ENC_AUDIO;
+      }
+    }
+
+    // Report supported and required encryption flags
+    out << "a=x-ss-general.encryptionSupported:" << encryption_flags_supported << std::endl;
+    out << "a=x-ss-general.encryptionRequested:" << encryption_flags_requested << std::endl;
+  }
+
   void cmd_describe(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
     OPTION_ITEM option {};
 
@@ -790,26 +824,7 @@ namespace rtsp_stream {
     // Tell the client about our supported features
     ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
 
-    // Always request new control stream encryption if the client supports it
-    uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
-    uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
-
-    // Determine the encryption desired for this remote endpoint
-    auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
-    if (encryption_mode != config::ENCRYPTION_MODE_NEVER) {
-      // Advertise support for video encryption if it's not disabled
-      encryption_flags_supported |= SS_ENC_VIDEO;
-
-      // If it's mandatory, also request it to enable use if the client
-      // didn't explicitly opt in, but it otherwise has support.
-      if (encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-        encryption_flags_requested |= SS_ENC_VIDEO | SS_ENC_AUDIO;
-      }
-    }
-
-    // Report supported and required encryption flags
-    ss << "a=x-ss-general.encryptionSupported:" << encryption_flags_supported << std::endl;
-    ss << "a=x-ss-general.encryptionRequested:" << encryption_flags_requested << std::endl;
+    describe_encryption(ss, net::encryption_mode_for_address(sock.remote_endpoint().address()));
 
     if (video::last_encoder_probe_supported_ref_frames_invalidation) {
       ss << "a=x-nv-video[0].refPicInvalidation:1"sv << std::endl;
@@ -918,17 +933,7 @@ namespace rtsp_stream {
     respond(sock, session, &seqn, 200, "OK", req->sequenceNumber, {});
   }
 
-  void cmd_announce(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
-    OPTION_ITEM option {};
-
-    // I know these string literals will not be modified
-    option.option = const_cast<char *>("CSeq");
-
-    auto seqn_str = std::to_string(req->sequenceNumber);
-    option.content = const_cast<char *>(seqn_str.c_str());
-
-    std::string_view payload {req->payload, (size_t) req->payloadLength};
-
+  sdp_attributes_t parse_announce_attributes(std::string_view payload) {
     std::vector<std::string_view> lines;
 
     auto whitespace = [](char ch) {
@@ -950,20 +955,20 @@ namespace rtsp_stream {
       }
     }
 
-    std::string_view client;
-    std::unordered_map<std::string_view, std::string_view> args;
+    sdp_attributes_t args;
 
     for (auto line : lines) {
       auto type = line.substr(0, 2);
-      if (type == "s="sv) {
-        client = line.substr(2);
-      } else if (type == "a=") {
+      if (type == "a=") {
         auto pos = line.find(':');
+        if (pos == std::string_view::npos) {
+          continue;
+        }
 
         auto name = line.substr(2, pos - 2);
         auto val = line.substr(pos + 1);
 
-        if (val[val.size() - 1] == ' ') {
+        if (val.ends_with(' ')) {
           val = val.substr(0, val.size() - 1);
         }
         args.emplace(name, val);
@@ -985,6 +990,35 @@ namespace rtsp_stream {
     args.try_emplace("x-ss-general.encryptionEnabled"sv, "0"sv);
     args.try_emplace("x-ss-video[0].chromaSamplingType"sv, "0"sv);
     args.try_emplace("x-ss-video[0].intraRefresh"sv, "0"sv);
+    return args;
+  }
+
+  std::uint32_t announced_encryption(const sdp_attributes_t &args) {
+    auto enabled = static_cast<std::uint32_t>(util::from_view(args.at("x-ss-general.encryptionEnabled"sv)));
+    // Legacy clients use nvFeatureFlags to indicate support for audio encryption.
+    if (util::from_view(args.at("x-nv-general.featureFlags"sv)) & 0x20) {
+      enabled |= SS_ENC_AUDIO;
+    }
+    return enabled;
+  }
+
+  bool media_encryption_allowed(int mode, const launch_session_t &session, std::uint32_t enabled) {
+    return config::stream_encryption_allowed(mode, session.rtsp_cipher.has_value(),
+                                             enabled & SS_ENC_AUDIO, enabled & SS_ENC_VIDEO);
+  }
+
+  void cmd_announce(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
+    OPTION_ITEM option {};
+
+    // I know these string literals will not be modified
+    option.option = const_cast<char *>("CSeq");
+
+    auto seqn_str = std::to_string(req->sequenceNumber);
+    option.content = const_cast<char *>(seqn_str.c_str());
+
+    std::string_view payload {req->payload, (size_t) req->payloadLength};
+
+    const auto args = parse_announce_attributes(payload);
 
     stream::config_t config;
 
@@ -1004,12 +1038,7 @@ namespace rtsp_stream {
       config.mlFeatureFlags = util::from_view(args.at("x-ml-general.featureFlags"sv));
       config.audioQosType = util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
       config.videoQosType = util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));
-      config.encryptionFlagsEnabled = util::from_view(args.at("x-ss-general.encryptionEnabled"sv));
-
-      // Legacy clients use nvFeatureFlags to indicate support for audio encryption
-      if (util::from_view(args.at("x-nv-general.featureFlags"sv)) & 0x20) {
-        config.encryptionFlagsEnabled |= SS_ENC_AUDIO;
-      }
+      config.encryptionFlagsEnabled = announced_encryption(args);
 
       config.monitor.height = util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
       config.monitor.width = util::from_view(args.at("x-nv-video[0].clientViewportWd"sv));
@@ -1148,10 +1177,15 @@ namespace rtsp_stream {
 
     // Check that any required encryption is enabled
     auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
-    if (encryption_mode == config::ENCRYPTION_MODE_MANDATORY &&
-        (config.encryptionFlagsEnabled & (SS_ENC_VIDEO | SS_ENC_AUDIO)) != (SS_ENC_VIDEO | SS_ENC_AUDIO)) {
+    if (!media_encryption_allowed(encryption_mode, session, config.encryptionFlagsEnabled)) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
 
+      respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
+      return;
+    }
+
+    std::lock_guard lock(authorization_mutex);
+    if (!session.grant.may_stream()) {
       respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
       return;
     }

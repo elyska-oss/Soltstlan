@@ -387,7 +387,7 @@
     "vt_software_allowed": "Permitido",
     "vt_software_forced": "Forzado",
     "wan_encryption_mode": "Modo de cifrado WAN",
-    "wan_encryption_mode_1": "Activado para clientes compatibles (por defecto)",
+    "wan_encryption_mode_1": "Activado para clientes compatibles",
     "wan_encryption_mode_2": "Requerido para todos los clientes",
     "wan_encryption_mode_desc": "Esto determina cuándo se utilizará el cifrado al transmitir a través de Internet. El cifrado puede reducir el rendimiento de la transmisión, especialmente en hosts y clientes menos poderosos."
   },

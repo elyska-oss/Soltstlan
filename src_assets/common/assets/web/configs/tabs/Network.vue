@@ -10,7 +10,8 @@ const props = defineProps([
 const defaultMoonlightPort = 47989
 
 const config = ref(props.config)
-const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort)
+const effectivePort = computed(() => Number(config.value?.port || defaultMoonlightPort))
+const portMapping = computed(() => ['true', 'yes', 'enabled', 'enable', 'on', '1'].includes(String(config.value.upnp)))
 </script>
 
 <template>
@@ -22,6 +23,10 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
               v-model="config.upnp"
               default="false"
     ></Checkbox>
+
+    <div class="alert alert-warning" v-if="portMapping">
+      {{ $t('config.upnp_warning') }}
+    </div>
 
     <!-- Address family -->
     <div class="mb-3">
@@ -99,7 +104,9 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
         <!--            </tr>-->
         </tbody>
       </table>
-      <!-- add warning about exposing web ui to the internet -->
+      <div class="alert alert-warning" v-if="config.origin_web_ui_allowed === 'lan'">
+        {{ $t('config.lan_admin_warning') }}
+      </div>
       <div class="alert alert-warning" v-if="config.origin_web_ui_allowed === 'wan'">
         <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.port_warning') }}
       </div>
@@ -123,11 +130,14 @@ const effectivePort = computed(() => +config.value?.port ?? defaultMoonlightPort
       <div class="form-text">{{ $t('config.external_ip_desc') }}</div>
     </div>
 
+    <div class="alert alert-warning" v-if="Number(config.lan_encryption_mode) !== 2 || Number(config.wan_encryption_mode) !== 2">
+      {{ $t('config.encryption_warning') }}
+    </div>
     <!-- LAN Encryption Mode -->
     <div class="mb-3">
       <label for="lan_encryption_mode" class="form-label">{{ $t('config.lan_encryption_mode') }}</label>
       <select id="lan_encryption_mode" class="form-select" v-model="config.lan_encryption_mode">
-        <option value="0">{{ $t('_common.disabled_def') }}</option>
+        <option value="0">{{ $t('_common.disabled') }}</option>
         <option value="1">{{ $t('config.lan_encryption_mode_1') }}</option>
         <option value="2">{{ $t('config.lan_encryption_mode_2') }}</option>
       </select>

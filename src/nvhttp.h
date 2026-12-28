@@ -9,6 +9,7 @@
 #include <string>
 #include <chrono>
 #include <list>
+#include <optional>
 
 // lib includes
 #include <boost/property_tree/ptree.hpp>
@@ -69,6 +70,10 @@ namespace nvhttp {
   cmd_list_t
   extract_command_entries(const nlohmann::json& j, const std::string& key);
 
+  std::optional<crypto::PERM> parse_client_permissions(const nlohmann::json &value);
+
+  bool rtsp_encryption_allowed(const rtsp_stream::launch_session_t &session, int encryption_mode);
+
   std::shared_ptr<rtsp_stream::launch_session_t>
   make_launch_session(bool host_audio, bool input_only, const args_t &args, const crypto::named_cert_t* named_cert_p);
 
@@ -80,6 +85,8 @@ namespace nvhttp {
   void setup(const std::string &pkey, const std::string &cert);
 
 #ifdef SUNSHINE_TESTS
+  void load_state();
+  crypto::p_named_cert_t paired_identity_for_test(const std::string &cert);
   std::vector<crypto::p_named_cert_t> take_paired_clients_for_test();
 #endif
 
@@ -129,6 +136,14 @@ namespace nvhttp {
      * @brief used as a security measure to prevent out of order calls
      */
     PAIR_PHASE last_phase = PAIR_PHASE::NONE;
+    std::string request_id;
+    std::string peer_address;
+    std::chrono::steady_clock::time_point deadline;
+
+    bool awaiting_pin(std::string_view submitted_id, std::chrono::steady_clock::time_point now) const {
+      return !request_id.empty() && submitted_id == request_id && now < deadline &&
+             last_phase == PAIR_PHASE::NONE && async_insert_pin.salt.size() >= 32;
+    }
   };
 
   /**
@@ -188,16 +203,8 @@ namespace nvhttp {
    */
   void clientpairingsecret(pair_session_t &sess, boost::property_tree::ptree &tree, const std::string &client_pairing_secret);
 
-  /**
-   * @brief Compare the user supplied pin to the Moonlight pin.
-   * @param pin The user supplied pin.
-   * @param name The user supplied name.
-   * @return `true` if the pin is correct, `false` otherwise.
-   * @examples
-   * bool pin_status = nvhttp::pin("1234", "laptop");
-   * @examples_end
-   */
-  bool pin(std::string pin, std::string name);
+  nlohmann::json pending_pin();
+  bool pin(std::string pin, std::string name, std::string_view request_id);
 
   std::string request_otp(const std::string& passphrase, const std::string& deviceName);
 
@@ -221,11 +228,12 @@ namespace nvhttp {
 
   /**
    * @brief Remove all paired clients.
+   * @return Whether the change was saved successfully.
    * @examples
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void erase_all_clients();
+  bool erase_all_clients();
 
   /**
    * @brief      Stops a session.
@@ -242,24 +250,6 @@ namespace nvhttp {
    * @param[in]  graceful  Whether to stop gracefully
    */
   bool find_and_stop_session(const std::string& uuid, bool graceful);
-
-  /**
-   * @brief      Update device info associated to the session
-   *
-   * @param      session  The session
-   * @param[in]  name     New name
-   * @param[in]  newPerm  New permission
-   */
-  void update_session_info(stream::session_t& session, const std::string& name, const crypto::PERM newPerm);
-
-  /**
-   * @brief      Finds and udpate session information.
-   *
-   * @param[in]  uuid     The uuid string
-   * @param[in]  name     New name
-   * @param[in]  newPerm  New permission
-   */
-  bool find_and_udpate_session_info(const std::string& uuid, const std::string& name, const crypto::PERM newPerm);
 
   /**
    * @brief      Update device info
@@ -284,6 +274,7 @@ namespace nvhttp {
     const crypto::PERM newPerm,
     const bool enable_legacy_ordering,
     const bool allow_client_commands,
-    const bool always_use_virtual_display
+    const bool always_use_virtual_display,
+    const bool confirm_full_access
   );
 }  // namespace nvhttp

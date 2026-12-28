@@ -420,7 +420,7 @@
     "vt_software_allowed": "Tillåten",
     "vt_software_forced": "Tvingad",
     "wan_encryption_mode": "WAN-krypteringsläge",
-    "wan_encryption_mode_1": "Aktiverad för klienter med stöd (standard)",
+    "wan_encryption_mode_1": "Aktiverad för klienter med stöd",
     "wan_encryption_mode_2": "Krävs för alla klienter",
     "wan_encryption_mode_desc": "Detta avgör när kryptering kommer att användas vid streaming över Internet. Kryptering kan minska streamingprestandan, särskilt på mindre kraftfulla värdar och klienter."
   },
@@ -499,7 +499,8 @@
     "otp_pair_now": "PIN genererades framgångsrikt, vill du parkoppla nu?",
     "device_management": "Enhetshantering",
     "device_management_desc": "Hantera dina parkopplade enheter och deras behörigheter.",
-    "device_management_warning": "Den första parkopplade enheten kommer att ha fulla behörigheter som standard. Andra nyligen parkopplade enheter kommer att ha begränsade behörigheter som standard.",
+    "confirm_full_access": "Ge enheten alla behörigheter, inklusive inmatning, urklipp och serverkommandon?",
+    "device_management_warning": "Alla enheter får endast lista och visa från början. Startbehörighet tillåter även stopp. Ändringar kopplar från enheten.",
     "save_client_error": "Fel vid sparande av klient: ",
     "unpair_all": "Koppla från alla",
     "unpair_all_success": "Alla enheter frånkopplade.",

@@ -361,7 +361,7 @@
     "vt_software_allowed": "Dozwolone",
     "vt_software_forced": "Wymuszone",
     "wan_encryption_mode": "Tryb szyfrowania WAN",
-    "wan_encryption_mode_1": "Włączone dla obsługiwanych klientów (domyślnie)",
+    "wan_encryption_mode_1": "Włączone dla obsługiwanych klientów",
     "wan_encryption_mode_2": "Wymagane dla wszystkich klientów",
     "wan_encryption_mode_desc": "Określa, kiedy szyfrowanie będzie używane podczas przesyłania strumieniowego przez Internet. Szyfrowanie może zmniejszyć wydajność przesyłania strumieniowego, szczególnie na mniej wydajnych hostach i klientach."
   },

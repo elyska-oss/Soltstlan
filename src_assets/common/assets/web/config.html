@@ -88,6 +88,9 @@
     </div>
 
     <!-- Save and Apply buttons -->
+    <div class="alert alert-danger my-4" role="alert" v-if="saveFailed">
+      {{ $t('config.save_failed') }}
+    </div>
     <div class="alert alert-success my-4" v-if="saved && !restarted">
       <b>{{ $t('_common.success') }}</b> {{ $t('config.apply_note') }}
     </div>
@@ -133,6 +136,7 @@
       return {
         platform: "",
         saved: false,
+        saveFailed: false,
         restarted: false,
         config: null,
         currentTab: "general",
@@ -189,7 +193,7 @@
               "audio_sink": "",
               "virtual_sink": "",
               "stream_audio": "enabled",
-              "install_steam_audio_drivers": "enabled",
+              "install_steam_audio_drivers": "disabled",
               "keep_sink_default": "enabled",
               "auto_capture_sink": "enabled",
               "adapter_name": "",
@@ -220,10 +224,10 @@
               "upnp": "disabled",
               "address_family": "ipv4",
               "port": 47989,
-              "origin_web_ui_allowed": "lan",
+              "origin_web_ui_allowed": "pc",
               "external_ip": "",
-              "lan_encryption_mode": 0,
-              "wan_encryption_mode": 1,
+              "lan_encryption_mode": 2,
+              "wan_encryption_mode": 2,
               "ping_timeout": 10000,
             },
           },
@@ -429,6 +433,7 @@
       },
       save() {
         this.saved = false;
+        this.saveFailed = false;
         this.restarted = false;
 
         // create a temp copy of this.config to use for the post request
@@ -457,14 +462,13 @@
           },
           method: 'POST',
           body: JSON.stringify(config),
-        }).then((r) => {
-          if (r.status === 200) {
-            this.saved = true
-            return this.saved
-          }
-          else {
-            return false
-          }
+        }).then(async (r) => {
+          this.saved = r.ok && (await r.json()).status === true;
+          this.saveFailed = !this.saved;
+          return this.saved;
+        }).catch(() => {
+          this.saveFailed = true;
+          return false;
         });
       },
       apply() {

@@ -65,6 +65,10 @@ namespace net {
    */
   std::string_view af_to_any_address_string(af_e af);
 
+  inline std::string_view web_ui_bind_address(net_e scope, af_e af) {
+    return scope == PC ? "127.0.0.1" : af_to_any_address_string(af);
+  }
+
   /**
    * @brief Convert an address to a normalized form.
    * @details Normalization converts IPv4-mapped IPv6 addresses into IPv4 addresses.

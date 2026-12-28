@@ -4,6 +4,7 @@
  */
 
 // standard includes
+#include <cstring>
 #include <fstream>
 #include <future>
 #include <queue>
@@ -414,7 +415,7 @@ namespace stream {
     std::uint32_t launch_session_id;
     std::string device_name;
     std::string device_uuid;
-    crypto::PERM permission;
+    crypto::client_grant_t grant;
 
     std::list<crypto::command_entry_t> do_cmds;
     std::list<crypto::command_entry_t> undo_cmds;
@@ -593,10 +594,12 @@ namespace stream {
           {
             net::packet_t packet {event.packet};
 
-            auto type = *(std::uint16_t *) packet->data;
-            std::string_view payload {(char *) packet->data + sizeof(type), packet->dataLength - sizeof(type)};
-
-            call(type, session, payload, false);
+            const auto type = control_type({packet->data, packet->dataLength});
+            if (!type) {
+              break;
+            }
+            std::string_view payload {(char *) packet->data + sizeof(*type), packet->dataLength - sizeof(*type)};
+            call(*type, session, payload, false);
           }
           break;
         case ENET_EVENT_TYPE_CONNECT:
@@ -998,24 +1001,30 @@ namespace stream {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
-      input::passthrough(session->input, std::move(plaintext), session->permission);
+      input::passthrough(session->input, std::move(plaintext), session->grant);
     });
 
     server->map(packetTypes[IDX_EXEC_SERVER_CMD], [server](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_EXEC_SERVER_CMD]"sv;
 
-      if (!(session->permission & crypto::PERM::server_cmd)) {
+      if (!session->grant.allows_stream_action(crypto::PERM::server_cmd)) {
         BOOST_LOG(debug) << "Permission Exec Server Cmd deined for [" << session->device_name << "]";
         return;
       }
 
-      uint8_t cmdIndex = *(uint8_t*)payload.data();
+      if (payload.empty()) {
+        return;
+      }
+      const auto cmdIndex = static_cast<uint8_t>(payload.front());
 
       if (cmdIndex < config::sunshine.server_cmds.size()) {
         const auto& cmd = config::sunshine.server_cmds[cmdIndex];
         BOOST_LOG(info) << "Executing server command: " << cmd.cmd_name;
 
-        auto exec_thread = std::thread([&cmd]{
+        auto exec_thread = std::thread([&cmd, grant = session->grant] {
+          if (!grant.allows_stream_action(crypto::PERM::server_cmd)) {
+            return;
+          }
           std::error_code ec;
           auto env = proc::proc.get_env();
           boost::filesystem::path working_dir = proc::find_working_directory(cmd.cmd_val, env);
@@ -1035,18 +1044,18 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_SET_CLIPBOARD], [server](session_t *session, const std::string_view &payload) {
-      BOOST_LOG(info) << "type [IDX_SET_CLIPBOARD]: "sv << payload << " size: " << payload.size();
+      BOOST_LOG(info) << "type [IDX_SET_CLIPBOARD] size: "sv << payload.size();
 
-      if (!(session->permission & crypto::PERM::clipboard_set)) {
+      if (!session->grant.allows_stream_action(crypto::PERM::clipboard_set)) {
         BOOST_LOG(debug) << "Permission Clipboard Set deined for [" << session->device_name << "]";
         return;
       }
     });
 
     server->map(packetTypes[IDX_FILE_TRANSFER_NONCE_REQUEST], [server](session_t *session, const std::string_view &payload) {
-      BOOST_LOG(info) << "type [IDX_FILE_TRANSFER_NONCE_REQUEST]: "sv << payload << " size: " << payload.size();
+      BOOST_LOG(info) << "type [IDX_FILE_TRANSFER_NONCE_REQUEST] size: "sv << payload.size();
 
-      if (!(session->permission & crypto::PERM::file_upload)) {
+      if (!session->grant.allows_stream_action(crypto::PERM::file_upload)) {
         BOOST_LOG(debug) << "Permission File Upload deined for [" << session->device_name << "]";
         return;
       }
@@ -1112,7 +1121,7 @@ namespace stream {
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
-        input::passthrough(session->input, std::move(plaintext), session->permission);
+        input::passthrough(session->input, std::move(plaintext), session->grant);
       } else {
         server->call(type, session, next_payload, true);
       }
@@ -1960,24 +1969,6 @@ namespace stream {
       return session.device_uuid == uuid;
     }
 
-    bool update_device_info(session_t& session, const std::string& name, const crypto::PERM& newPerm) {
-      session.permission = newPerm;
-      if (!(newPerm & crypto::PERM::_allow_view)) {
-        BOOST_LOG(debug) << "Session: View permission revoked for [" << session.device_name << "], disconnecting...";
-        graceful_stop(session);
-        return true;
-      }
-
-      BOOST_LOG(debug) << "Session: Permission updated for [" << session.device_name << "]";
-
-      if (session.device_name != name) {
-        BOOST_LOG(debug) << "Session: Device name changed from [" << session.device_name << "] to [" << name << "]";
-        session.device_name = name;
-      }
-
-      return false;
-    }
-
     void stop(session_t &session) {
       while_starting_do_nothing(session.state);
       auto expected = state_e::RUNNING;
@@ -2124,8 +2115,11 @@ namespace stream {
       }
 
       if (!session.do_cmds.empty()) {
-        auto exec_thread = std::thread([cmd_list = session.do_cmds]{
+        auto exec_thread = std::thread([cmd_list = session.do_cmds, grant = session.grant] {
           for (auto &cmd : cmd_list) {
+            if (!grant.may_stream()) {
+              return;
+            }
             std::error_code ec;
             auto env = proc::proc.get_env();
             boost::filesystem::path working_dir = proc::find_working_directory(cmd.cmd, env);
@@ -2154,7 +2148,7 @@ namespace stream {
       session->launch_session_id = launch_session.id;
       session->device_name = launch_session.device_name;
       session->device_uuid = launch_session.unique_id;
-      session->permission = launch_session.perm;
+      session->grant = launch_session.grant;
 
       session->do_cmds = std::move(launch_session.client_do_cmds);
       session->undo_cmds = std::move(launch_session.client_undo_cmds);

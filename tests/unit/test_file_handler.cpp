@@ -94,3 +94,8 @@ TEST(FileHandlerTests, ReadMissingFileTest) {
   // read missing file
   EXPECT_EQ(file_handler::read_file("non-existing-file.txt"), "");
 }
+
+TEST(ConfigurationStorage, FailWhenDestinationIsADirectory) {
+  const auto directory = std::filesystem::temp_directory_path().string();
+  EXPECT_EQ(file_handler::write_file(directory.c_str(), "origin_web_ui_allowed = pc\n"), -1);
+}

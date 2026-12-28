@@ -39,6 +39,7 @@
 #include "process.h"
 #include "utility.h"
 #include "uuid.h"
+#include "web_ui_origin.h"
 
 #ifdef _WIN32
   #include "platform/windows/utils.h"
@@ -71,27 +72,21 @@ namespace confighttp {
   void print_req(const req_https_t &request) {
     BOOST_LOG(debug) << "METHOD :: "sv << request->method;
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
-    for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << (name == "Authorization" ? "CREDENTIALS REDACTED" : val);
-    }
-    BOOST_LOG(debug) << " [--] "sv;
-    for (auto &[name, val] : request->parse_query_string()) {
-      BOOST_LOG(debug) << name << " -- " << val;
-    }
-    BOOST_LOG(debug) << " [--] "sv;
+    // Request headers and query parameters can contain credentials and stream keys.
   }
 
   /**
    * @brief Send a response.
    * @param response The HTTP response object.
    * @param output_tree The JSON tree to send.
+   * @param status HTTP status for this response.
    */
-  void send_response(resp_https_t response, const nlohmann::json &output_tree) {
+  void send_response(resp_https_t response, const nlohmann::json &output_tree, SimpleWeb::StatusCode status = SimpleWeb::StatusCode::success_ok) {
     SimpleWeb::CaseInsensitiveMultimap headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(output_tree.dump(), headers);
+    response->write(status, output_tree.dump(), headers);
   }
 
   /**
@@ -151,23 +146,6 @@ namespace confighttp {
   }
 
   /**
-   * @brief Check if the IP origin is allowed.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * @return True if allowed, false otherwise.
-   */
-  bool checkIPOrigin(resp_https_t response, req_https_t request) {
-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    auto ip_type = net::from_address(address);
-    if (ip_type > http::origin_web_ui_allowed) {
-      BOOST_LOG(info) << "Web UI: ["sv << address << "] -- denied"sv;
-      response->write(SimpleWeb::StatusCode::client_error_forbidden);
-      return false;
-    }
-    return true;
-  }
-
-  /**
    * @brief Authenticate the request.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -177,8 +155,6 @@ namespace confighttp {
    * This function uses session cookies (if set) and ensures they have not expired.
    */
   bool authenticate(resp_https_t response, req_https_t request, bool needsRedirect = false) {
-    if (!checkIPOrigin(response, request))
-      return false;
     // If credentials not set, redirect to welcome.
     if (config::sunshine.username.empty()) {
       send_redirect(response, request, "/welcome");
@@ -416,10 +392,6 @@ namespace confighttp {
    * @todo Combine this function with getWelcomePage if appropriate.
    */
   void getLoginPage(resp_https_t response, req_https_t request) {
-    if (!checkIPOrigin(response, request)) {
-      return;
-    }
-
     if (config::sunshine.username.empty()) {
       send_redirect(response, request, "/welcome");
       return;
@@ -910,21 +882,26 @@ namespace confighttp {
       std::string name = input_tree.value("name", "");
       std::string display_mode = input_tree.value("display_mode", "");
       bool enable_legacy_ordering = input_tree.value("enable_legacy_ordering", true);
-      bool allow_client_commands = input_tree.value("allow_client_commands", true);
+      bool allow_client_commands = input_tree.value("allow_client_commands", false);
       bool always_use_virtual_display = input_tree.value("always_use_virtual_display", false);
       auto do_cmds = nvhttp::extract_command_entries(input_tree, "do");
       auto undo_cmds = nvhttp::extract_command_entries(input_tree, "undo");
-      auto perm = static_cast<crypto::PERM>(input_tree.value("perm", static_cast<uint32_t>(crypto::PERM::_no)) & static_cast<uint32_t>(crypto::PERM::_all));
+      const auto perm = nvhttp::parse_client_permissions(input_tree.at("perm"));
+      if (!perm) {
+        bad_request(response, request, "Invalid client permission mask");
+        return;
+      }
       output_tree["status"] = nvhttp::update_device_info(
         uuid,
         name,
         display_mode,
         do_cmds,
         undo_cmds,
-        perm,
+        *perm,
         enable_legacy_ordering,
         allow_client_commands,
-        always_use_virtual_display
+        always_use_virtual_display,
+        input_tree.value("confirm_full_access", false)
       );
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -982,10 +959,9 @@ namespace confighttp {
 
     print_req(request);
 
-    nvhttp::erase_all_clients();
-    proc::proc.terminate();
     nlohmann::json output_tree;
-    output_tree["status"] = true;
+    output_tree["status"] = nvhttp::erase_all_clients();
+    proc::proc.terminate();
     send_response(response, output_tree);
   }
 
@@ -1069,7 +1045,12 @@ namespace confighttp {
         // we should migrate the config file to straight json and get rid of all this nonsense
         config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
+      if (file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str()) != 0) {
+        BOOST_LOG(error) << "Could not write the configuration. Check available space and file permissions."sv;
+        output_tree["status"] = false;
+        send_response(response, output_tree, SimpleWeb::StatusCode::server_error_internal_server_error);
+        return;
+      }
       output_tree["status"] = true;
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1198,8 +1179,11 @@ namespace confighttp {
           if (newPassword.empty() || newPassword != confirmPassword)
             errors.push_back("Password Mismatch");
           else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
+            if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) ||
+                http::reload_user_creds(config::sunshine.credentials_file)) {
+              bad_request(response, request, "Could not update administrator credentials");
+              return;
+            }
             sessionCookie.clear(); // force re-login
             output_tree["status"] = true;
           }
@@ -1269,19 +1253,18 @@ namespace confighttp {
    * The body for the POST request should be JSON serialized in the following format:
    * @code{.json}
    * {
+   *   "request_id": "<id returned by GET /api/pin>",
    *   "pin": "<pin>",
    *   "name": "Friendly Client Name"
    * }
    * @endcode
    *
-   * @api_examples{/api/pin| POST| {"pin":"1234","name":"My PC"}}
+   * @api_examples{/api/pin| POST| {"request_id":"<id>","pin":"1234","name":"My PC"}}
    */
   void savePin(resp_https_t response, req_https_t request) {
     if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
       return;
     }
-
-    print_req(request);
 
     try {
       std::stringstream ss;
@@ -1290,7 +1273,7 @@ namespace confighttp {
       nlohmann::json output_tree;
       std::string pin = input_tree.value("pin", "");
       std::string name = input_tree.value("name", "");
-      output_tree["status"] = nvhttp::pin(pin, name);
+      output_tree["status"] = nvhttp::pin(pin, name, input_tree.value("request_id", ""));
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SavePin: "sv << e.what();
@@ -1402,7 +1385,7 @@ namespace confighttp {
           crypto::named_cert_t named_cert {
             .name = "",
             .uuid = http::unique_id,
-            .perm = crypto::PERM::_all,
+            .grant = crypto::client_grant_t {crypto::PERM::_all},
           };
           BOOST_LOG(info) << "Launching app ["sv << app.name << "] from web UI"sv;
           auto launch_session = nvhttp::make_launch_session(true, false, request->parse_query_string(), &named_cert);
@@ -1467,7 +1450,7 @@ namespace confighttp {
    * @endcode
    */
   void login(resp_https_t response, req_https_t request) {
-    if (!checkIPOrigin(response, request) || !validateContentType(response, request, "application/json")) {
+    if (!validateContentType(response, request, "application/json")) {
       return;
     }
 
@@ -1531,6 +1514,11 @@ namespace confighttp {
     server.resource["^/login/?$"]["GET"] = getLoginPage;
     server.resource["^/troubleshooting/?$"]["GET"] = getTroubleshootingPage;
     server.resource["^/api/login"]["POST"] = login;
+    server.resource["^/api/pin$"]["GET"] = [](resp_https_t response, req_https_t request) {
+      if (authenticate(response, request)) {
+        send_response(response, nvhttp::pending_pin());
+      }
+    };
     server.resource["^/api/pin$"]["POST"] = savePin;
     server.resource["^/api/otp$"]["POST"] = getOTP;
     server.resource["^/api/apps$"]["GET"] = getApps;
@@ -1556,8 +1544,13 @@ namespace confighttp {
     server.resource["^/images/soltstlan.ico$"]["GET"] = getFaviconImage;
     server.resource["^/images/soltstlan.svg$"]["GET"] = getSoltstlanLogoImage;
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
+    restrict_origins(server, http::origin_web_ui_allowed, [](resp_https_t response, const std::string &peer) {
+      BOOST_LOG(info) << "Web UI: ["sv << peer << "] -- denied"sv;
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+    });
     server.config.reuse_address = true;
-    server.config.address = net::af_to_any_address_string(address_family);
+    // Restrict even unauthenticated static assets during local administration.
+    server.config.address = net::web_ui_bind_address(http::origin_web_ui_allowed, address_family);
     server.config.port = port_https;
 
     auto accept_and_run = [&](auto *server) {
