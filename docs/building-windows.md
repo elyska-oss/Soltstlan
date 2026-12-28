@@ -10,7 +10,7 @@ A Linux or macOS development machine can build the frontend and check project me
 
 Install [MSYS2](https://www.msys2.org/) and native x64 [Node.js](https://nodejs.org/) with npm. The workflow selects Node 22.23.5. Avoid the MSYS2 Node package. Open **MSYS2 UCRT64** and update the development environment with `pacman -Syu`. If asked to close the shell, reopen UCRT64 and repeat the update. Install Git with `pacman -S --needed git` if missing.
 
-Use a short local path with adequate free space for FFmpeg and Boost. Run the following in UCRT64. For an existing checkout start at the repository root and skip the clone.
+Use a short local path with adequate free space for FFmpeg and Boost. Run the following in UCRT64. For an existing checkout start at the repository root and skip the clone. When building a development branch or release, switch to that revision before running the setup scripts.
 
 ```bash
 git clone https://github.com/elyska-oss/Soltstlan.git
@@ -55,7 +55,7 @@ Staging and packaging do not install the service. Run the installer only on a te
 
 On a fresh installation, **Launch on Startup** starts Soltstlan Service immediately and at boot. The service runs the host in the active interactive session. Clear the checkbox or pass `/S /AUTOSTART=0` to leave it stopped in manual mode. The Start menu shortcut can start a manual service. On upgrade, setup reads the service's actual startup mode. A stopped service stays stopped unless you enable automatic startup. Use `/AUTOSTART=1` to select automatic startup explicitly.
 
-The [Windows workflow](../.github/workflows/windows.yml) builds on Windows, checks the staged payload and PE metadata, packages with NSIS and runs CTest. Branch and pull request builds have read-only access. Successful manual runs retain the installer, SHA-256 checksums and CycloneDX inventory. See [the release guide](releasing.md) for the separate draft job.
+The [Windows workflow](https://github.com/elyska-oss/Soltstlan/actions) builds on Windows, checks the staged payload and PE metadata, packages with NSIS and runs CTest. Branch and pull request builds have read-only access. Successful manual runs retain the installer, SHA-256 checksums and CycloneDX inventory. See [the release guide](releasing.md) for the separate draft job.
 
 ### Planning a signed Windows release
 
