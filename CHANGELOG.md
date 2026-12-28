@@ -1,0 +1,25 @@
+# Changelog
+
+## Unreleased
+
+Soltstlan targets Windows x64 hosts on trusted local networks. The initial development series starts from [Apollo `adc5c5a0`](https://github.com/ClassicOldSong/Apollo/commit/adc5c5a0bd80831ce495434bb16aee2cd4175fb8).
+
+### Windows host
+
+- Separate the host, service, installer, configuration, firewall rules and GPU recovery state from other installations. Preserve the startup mode across upgrades.
+- Add a TV and dummy plug profile with a timed switching test, reconnect window, local takeover and display and audio recovery.
+- Show the requested stream, desktop mode, display signal, capture source and encoder in the management UI.
+- Keep virtual display and remote gamepad drivers out of the standard installer. Require opt-in for Steam audio driver installation.
+
+### Pairing and networking
+
+- Default to local administration, encrypted streaming and Private network firewall rules scoped to the local subnet.
+- Bind PIN approval to one pending device and address. Limit newly paired clients to listing and viewing. Disconnect existing streams when device permissions change.
+- Validate control and input packet lengths, handle repeated pairing cleanup and improve matching between whole and fractional refresh rates.
+
+### Distribution
+
+- Check for updates only in Soltstlan Releases. Preserve local version information when GitHub is offline or no release exists.
+- Add Windows build and packaging checks, dependency verification, checksums and CycloneDX inventories. Support [manually requested release drafts](docs/releasing.md).
+
+See [upgrade guidance](docs/security-hardening.md#upgrading-an-existing-host) before installing over an existing configuration.

@@ -7,8 +7,8 @@
             <div class="card-group p-4 align-items-center">
                 <a class="btn btn-secondary m-1" href="https://github.com/elyska-oss/Soltstlan" target="_blank">
                     <i class="fab fa-fw fa-github"></i> GitHub</a>
-                <a class="btn btn-secondary m-1" href="https://github.com/elyska-oss/Soltstlan/issues" target="_blank">
-                    <i class="fab fa-fw fa-github"></i> GitHub Issues</a>
+                <a class="btn btn-secondary m-1" href="https://github.com/elyska-oss/Soltstlan/blob/master/CONTRIBUTING.md" target="_blank">
+                    <i class="fab fa-fw fa-github"></i> Contributing</a>
                 <a class="btn btn-secondary m-1" href="https://github.com/elyska-oss/Soltstlan/releases" target="_blank">
                     <i class="fab fa-fw fa-github"></i> Soltstlan Releases</a>
             </div>

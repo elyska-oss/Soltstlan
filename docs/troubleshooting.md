@@ -1,5 +1,7 @@
 # Troubleshooting
 
+For Soltstlan, start with [Windows setup](../README.md#get-started-on-windows), [management access](#web-ui-access) and [display recovery](physical-display-switching.md#recover-the-picture-or-take-over-locally). The inherited Sunshine commands and package names below refer to the upstream host.
+
 ## General
 
 ### Forgotten Credentials
@@ -30,7 +32,8 @@ If you experience unusual mouse behavior, try attaching a physical mouse to the 
 ### Web UI Access
 Can't access the web UI?
 
-1. Check firewall rules.
+1. Open `https://127.0.0.1:47990` on the Soltstlan host. If you changed the base port, use that port plus one.
+2. Check the service and [management scope](security-hardening.md#upgrading-an-existing-host). Default firewall rules cover streaming only.
 
 ### Controller works on Steam but not in games
 One trick might be to change Steam settings and check or uncheck the configuration to support Xbox/PlayStation

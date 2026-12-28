@@ -1,5 +1,9 @@
 # Getting Started
 
+> **Soltstlan users** should follow the [quick start](../README.md#get-started-on-windows) and
+> [Soltstlan Releases](https://github.com/elyska-oss/Soltstlan/releases).
+> The following archived guide describes Sunshine. Its downloads, installers and services belong to that project.
+
 The recommended method for running Sunshine is to use the [binaries](#binaries) included in the
 [latest release][latest-release], unless otherwise specified.
 

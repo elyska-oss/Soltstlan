@@ -1,6 +1,6 @@
 # Contributing
-Read our contribution guide in our organization level
-[docs](https://docs.lizardbyte.dev/latest/developers/contributing.html).
+Use [Soltstlan's contribution guide](../CONTRIBUTING.md) and [Windows build instructions](building-windows.md).
+The notes below are inherited from Sunshine. Its community channels and translation service belong to the upstream project.
 
 ## Recommended Tools
 
@@ -22,7 +22,7 @@ Read our contribution guide in our organization level
 
 @tabs{
   @tab{CMake | ```bash
-    cmake -B build -G Ninja -S . --target web-ui
+    cmake -B build -G Ninja -S .
     ninja -C build web-ui
     ```}
   @tab{Manual | ```bash
