@@ -44,7 +44,6 @@ docs/doxyconfig*
 
 # npm
 node_modules/
-package-lock.json
 
 # Translations
 *.mo
@@ -56,3 +55,25 @@ package-lock.json
 # Python
 *.pyc
 venv/
+
+# Local collaboration, assistant instructions and development output
+/.local/
+/AGENTS.md
+/artifacts/
+/msys2-packages.txt
+*.log
+*.jsonl
+*.dmp
+/*.patch
+/*.diff
+
+# Host state, credentials and private signing material
+soltstlan-config/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.cred
