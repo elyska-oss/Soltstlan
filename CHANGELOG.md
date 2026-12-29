@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.0-alpha.3 (2026-12-29)
+
+- Use fictional Windows display IDs and an example monitor name in the management UI and configuration guide. Existing display selections are unchanged.
+- Remove camera identifiers and capture details from two documentation images while preserving creator and copyright credits.
+- Omit Vite's debug configuration from standard Web UI build logs.
+
+Streaming, pairing and driver support are unchanged from alpha.2. The Windows x64 installer remains unsigned.
+
 ## 0.1.0-alpha.2 (2026-12-28)
 
 Soltstlan targets Windows x64 hosts on trusted local networks. The initial development series starts from [Apollo `adc5c5a0`](https://github.com/ClassicOldSong/Apollo/commit/adc5c5a0bd80831ce495434bb16aee2cd4175fb8).
