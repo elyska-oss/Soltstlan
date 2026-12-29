@@ -21,14 +21,10 @@
             <input type="text" class="form-control" id="usernameInput" autocomplete="username"
               v-model="passwordData.username" required autofocus/>
           </div>
-          <div class="mb-2">
+          <div class="mb-3">
             <label for="passwordInput" class="form-label">{{ $t('_common.password') }}</label>
-            <input type="password" class="form-control" id="passwordInput" autocomplete="password"
+            <input type="password" class="form-control" id="passwordInput" autocomplete="current-password"
               v-model="passwordData.password" required />
-          </div>
-          <div class="mb-3 form-check">
-            <label for="savePassword" class="form-check-label">{{ $t('login.save_password') }}</label>
-            <input type="checkbox" class="form-check-input" id="savePassword" v-model="savePassword"/>
           </div>
           <button type="submit" class="btn btn-primary w-100 mb-2" v-bind:disabled="loading">
             {{ $t('welcome.login') }}
@@ -44,73 +40,44 @@
 </body>
 
 <script type="module">
-  import { createApp, ref, onMounted } from "vue"
+  import { createApp } from "vue"
   import { loadAutoTheme } from './theme'
   import { initApp } from './init'
 
   let app = createApp({
-    setup() {
+    data() {
       loadAutoTheme()
-
-      const error = ref('');
-      const success = ref(false);
-      const loading = ref(false);
-      const savePassword = ref(false);
-
-      const data = {
-        error,
-        success,
-        loading,
-        savePassword,
+      return {
+        error: '',
+        success: false,
+        loading: false,
         passwordData: {
           username: '',
           password: ''
         }
       }
-
-      const savedPasswordStr = localStorage.getItem('soltstlan.login')
-      if (savedPasswordStr) {
-        try {
-          const { username, password } = JSON.parse(savedPasswordStr);
-          savePassword.value = true;
-          data.passwordData = {
-            username,
-            password
-          }
-        } catch (e) {
-          console.error('Reading saved password failed!', e);
-        }
-      }
-
-      return data
     },
     methods: {
       login() {
         this.error = null;
         this.loading = true;
-        if (!this.savePassword) {
-          localStorage.removeItem('soltstlan.login')
-        }
-        fetch("./api/login", {
+        fetch("/api/login", {
           headers: {
             'Content-Type': 'application/json'
           },
           method: 'POST',
           body: JSON.stringify(this.passwordData),
         }).then((res) => {
-          this.loading = false;
           if (res.status === 200) {
             this.success = true;
-            if (this.savePassword) {
-              localStorage.setItem('soltstlan.login', JSON.stringify(this.passwordData));
-            }
+            this.passwordData.password = '';
             const url = new URL(window.location);
             const redirectUrl = url.searchParams.get('redir');
             const hash = url.hash;
-            if (redirectUrl && redirectUrl.startsWith('.')) {
-              location.href = redirectUrl + hash;
+            if (redirectUrl && redirectUrl.startsWith('./')) {
+              location.replace(new URL(redirectUrl + hash, location.origin));
             } else {
-              location.href = './' + hash;
+              location.replace('/' + hash);
             }
           } else {
             if (res.status === 401) {
@@ -120,6 +87,7 @@
             }
           }
         }).catch((e) => {
+          this.loading = false;
           this.error = `Login failed: ${e.message}`;
         });
       },

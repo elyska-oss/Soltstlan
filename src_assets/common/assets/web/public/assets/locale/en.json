@@ -475,9 +475,6 @@
     "wan_encryption_mode_2": "Required for all clients",
     "wan_encryption_mode_desc": "This determines when encryption will be used when streaming over the Internet. Encryption can reduce streaming performance, particularly on less powerful hosts and clients."
   },
-  "login": {
-    "save_password": "Remember Password"
-  },
   "index": {
     "description": "Stream games and desktops on your local network with Moonlight or Artemis.",
     "download": "Download",
@@ -497,6 +494,8 @@
     "applications": "Applications",
     "configuration": "Configuration",
     "home": "Home",
+    "logout": "Log out",
+    "logout_failed": "Could not log out. Your session may still be active. Please try again.",
     "password": "Change Password",
     "pin": "PIN",
     "theme_auto": "Auto",

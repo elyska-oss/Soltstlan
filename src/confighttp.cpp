@@ -41,6 +41,7 @@
 #include "utility.h"
 #include "uuid.h"
 #include "web_ui_origin.h"
+#include "web_ui_session.h"
 
 #ifdef _WIN32
   #include "physical_display.h"
@@ -72,9 +73,7 @@ namespace confighttp {
     REMOVE  ///< Remove client
   };
 
-  // SESSION COOKIE
-  std::string sessionCookie;
-  static std::chrono::time_point<std::chrono::steady_clock> cookie_creation_time;
+  static web_session_t admin_session;
 
   /**
    * @brief Log the request details.
@@ -91,10 +90,11 @@ namespace confighttp {
    * @param response The HTTP response object.
    * @param output_tree The JSON tree to send.
    * @param status HTTP status for this response.
+   * @param headers Additional headers, such as an expired session cookie.
    */
-  void send_response(resp_https_t response, const nlohmann::json &output_tree, SimpleWeb::StatusCode status = SimpleWeb::StatusCode::success_ok) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+  void send_response(resp_https_t response, const nlohmann::json &output_tree, SimpleWeb::StatusCode status = SimpleWeb::StatusCode::success_ok, SimpleWeb::CaseInsensitiveMultimap headers = {}) {
     headers.emplace("Content-Type", "application/json");
+    headers.emplace("Cache-Control", "no-store");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     response->write(status, output_tree.dump(), headers);
@@ -103,11 +103,9 @@ namespace confighttp {
   /**
    * @brief Send a 401 Unauthorized response.
    * @param response The HTTP response object.
-   * @param request The HTTP request object.
    */
-  void send_unauthorized(resp_https_t response, req_https_t request) {
-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    BOOST_LOG(info) << "Web UI: ["sv << address << "] -- not authorized"sv;
+  void send_unauthorized(resp_https_t response) {
+    BOOST_LOG(info) << "Web UI request not authorized"sv;
     constexpr SimpleWeb::StatusCode code = SimpleWeb::StatusCode::client_error_unauthorized;
     nlohmann::json tree;
     tree["status_code"] = code;
@@ -124,36 +122,15 @@ namespace confighttp {
   /**
    * @brief Send a redirect response.
    * @param response The HTTP response object.
-   * @param request The HTTP request object.
    * @param path The path to redirect to.
    */
-  void send_redirect(resp_https_t response, req_https_t request, const char *path) {
-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    BOOST_LOG(info) << "Web UI: ["sv << address << "] -- redirecting"sv;
+  void send_redirect(resp_https_t response, const char *path) {
     const SimpleWeb::CaseInsensitiveMultimap headers {
       {"Location", path},
       {"X-Frame-Options", "DENY"},
       {"Content-Security-Policy", "frame-ancestors 'none';"}
     };
     response->write(SimpleWeb::StatusCode::redirection_temporary_redirect, headers);
-  }
-
-  /**
-   * @brief Retrieve the value of a key from a cookie string.
-   * @param cookieString The cookie header string.
-   * @param key The key to search.
-   * @return The value if found, empty string otherwise.
-   */
-  std::string getCookieValue(const std::string& cookieString, const std::string& key) {
-    std::string keyWithEqual = key + "=";
-    std::size_t startPos = cookieString.find(keyWithEqual);
-    if (startPos == std::string::npos)
-      return "";
-    startPos += keyWithEqual.length();
-    std::size_t endPos = cookieString.find(";", startPos);
-    if (endPos == std::string::npos)
-      return cookieString.substr(startPos);
-    return cookieString.substr(startPos, endPos - startPos);
   }
 
   /**
@@ -168,7 +145,7 @@ namespace confighttp {
   bool authenticate(resp_https_t response, req_https_t request, bool needsRedirect = false) {
     // If credentials not set, redirect to welcome.
     if (config::sunshine.username.empty()) {
-      send_redirect(response, request, "/welcome");
+      send_redirect(response, "/welcome");
       return false;
     }
     // Guard: on failure, redirect if requested.
@@ -176,25 +153,15 @@ namespace confighttp {
       if (needsRedirect) {
         std::string redir_path = "/login?redir=.";
         redir_path += request->path;
-        send_redirect(response, request, redir_path.c_str());
+        send_redirect(response, redir_path.c_str());
       } else {
-        send_unauthorized(response, request);
+        send_unauthorized(response);
       }
     });
-    if (sessionCookie.empty())
-      return false;
-    // Check for expiry
-    if (std::chrono::steady_clock::now() - cookie_creation_time > SESSION_EXPIRE_DURATION) {
-      sessionCookie.clear();
+    auto cookies = request->header.find("cookie");
+    if (cookies == request->header.end() || !admin_session.accepts(cookies->second, config::sunshine.salt)) {
       return false;
     }
-    auto cookies = request->header.find("cookie");
-    if (cookies == request->header.end())
-      return false;
-    auto authCookie = getCookieValue(cookies->second, "soltstlan_session");
-    if (authCookie.empty() ||
-        util::hex(crypto::hash(authCookie + config::sunshine.salt)).to_string() != sessionCookie)
-      return false;
     fg.disable();
     return true;
   }
@@ -237,6 +204,11 @@ namespace confighttp {
     response->write(code, tree.dump(), headers);
   }
 
+  // JSON and filesystem exception messages can include credentials, commands and private paths.
+  void request_failed(resp_https_t response, req_https_t request, const char *operation) {
+    BOOST_LOG(warning) << "Web UI request failed: "sv << operation;
+    bad_request(response, request, operation);
+  }
 
   /**
    * @brief Validate the request content type and send bad request when mismatch.
@@ -274,6 +246,15 @@ namespace confighttp {
     return true;
   }
 
+  static SimpleWeb::CaseInsensitiveMultimap page_headers() {
+    return {
+      {"Content-Type", "text/html; charset=utf-8"},
+      {"Cache-Control", "no-store"},
+      {"X-Frame-Options", "DENY"},
+      {"Content-Security-Policy", "frame-ancestors 'none';"}
+    };
+  }
+
   /**
    * @brief Get the index page.
    * @param response The HTTP response object.
@@ -287,11 +268,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "index.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -307,11 +284,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "pin.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -327,10 +300,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "apps.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+    auto headers = page_headers();
     headers.emplace("Access-Control-Allow-Origin", "https://images.igdb.com/");
     response->write(content, headers);
   }
@@ -348,11 +318,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "clients.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -368,11 +334,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "config.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -388,11 +350,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "password.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -404,16 +362,12 @@ namespace confighttp {
    */
   void getLoginPage(resp_https_t response, req_https_t request) {
     if (config::sunshine.username.empty()) {
-      send_redirect(response, request, "/welcome");
+      send_redirect(response, "/welcome");
       return;
     }
 
     std::string content = file_handler::read_file(WEB_DIR "login.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -425,16 +379,12 @@ namespace confighttp {
     print_req(request);
 
     if (!config::sunshine.username.empty()) {
-      send_redirect(response, request, "/");
+      send_redirect(response, "/");
       return;
     }
 
     std::string content = file_handler::read_file(WEB_DIR "welcome.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -450,11 +400,7 @@ namespace confighttp {
     print_req(request);
 
     std::string content = file_handler::read_file(WEB_DIR "troubleshooting.html");
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/html; charset=utf-8");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(content, headers);
+    response->write(content, page_headers());
   }
 
   /**
@@ -519,7 +465,7 @@ namespace confighttp {
 
     // Don't do anything if file does not exist or is outside the assets directory
     if (!isChildPath(filePath, nodeModulesPath)) {
-      BOOST_LOG(warning) << "Someone requested a path " << filePath << " that is outside the assets folder";
+      BOOST_LOG(warning) << "Rejected request outside the assets folder"sv;
       bad_request(response, request);
       return;
     }
@@ -568,9 +514,8 @@ namespace confighttp {
       file_tree["host_name"] = config::nvhttp.sunshine_name;
 
       send_response(response, file_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "GetApps: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not read applications");
     }
   }
 
@@ -617,7 +562,6 @@ namespace confighttp {
     std::stringstream ss;
     ss << request->content.rdbuf();
 
-    BOOST_LOG(info) << config::stream.file_apps;
     try {
       // TODO: Input Validation
 
@@ -640,9 +584,8 @@ namespace confighttp {
       outputTree["status"] = true;
       send_response(response, outputTree);
     }
-    catch (std::exception &e) {
-      BOOST_LOG(warning) << "SaveApp: "sv << e.what();
-      bad_request(response, request, e.what());
+    catch (const std::exception &) {
+      request_failed(response, request, "Could not save application");
     }
   }
 
@@ -705,14 +648,12 @@ namespace confighttp {
           original_apps_list = fileTree["apps"];
         } else {
           // "apps" key exists but is not an array. This is a malformed state.
-          BOOST_LOG(error) << "ReorderApps: 'apps' key in apps configuration file ('" << config::stream.file_apps
-                           << "') is present but not an array.";
+          BOOST_LOG(error) << "ReorderApps: expected an array of applications"sv;
           throw std::runtime_error("'apps' in file is not an array, cannot reorder.");
         }
       } else {
         // "apps" key is missing. Treat as an empty list. Reordering an empty list is valid.
-        BOOST_LOG(debug) << "ReorderApps: 'apps' key missing in apps configuration file ('" << config::stream.file_apps
-                         << "'). Treating as an empty list for reordering.";
+        BOOST_LOG(debug) << "ReorderApps: no existing applications"sv;
         // original_apps_list is already an empty array, so no specific action needed here.
       }
 
@@ -774,9 +715,8 @@ namespace confighttp {
 
       output_tree["status"] = true;
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "ReorderApps: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not reorder applications");
     }
   }
 
@@ -830,9 +770,8 @@ namespace confighttp {
       outputTree["status"] = true;
       send_response(response, outputTree);
     }
-    catch (std::exception &e) {
-      BOOST_LOG(warning) << "DeleteApp: "sv << e.what();
-      bad_request(response, request, e.what());
+    catch (const std::exception &) {
+      request_failed(response, request, "Could not delete application");
     }
   }
 
@@ -916,9 +855,8 @@ namespace confighttp {
         input_tree.value("confirm_full_access", false)
       );
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "Update Client: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not update client");
     }
   }
 
@@ -951,9 +889,8 @@ namespace confighttp {
       std::string uuid = input_tree.value("uuid", "");
       output_tree["status"] = nvhttp::unpair_client(uuid);
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "Unpair: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not unpair client");
     }
   }
 
@@ -1123,9 +1060,8 @@ namespace confighttp {
       }
       output_tree["status"] = true;
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "SaveConfig: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not save configuration");
     }
   }
 
@@ -1173,9 +1109,8 @@ namespace confighttp {
       output_tree["status"] = true;
       output_tree["path"] = path;
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "UploadCover: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not upload cover");
     }
   }
 
@@ -1200,6 +1135,7 @@ namespace confighttp {
     contentType += currentCodePageToCharset();
   #endif
     headers.emplace("Content-Type", contentType);
+    headers.emplace("Cache-Control", "no-store");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     response->write(SimpleWeb::StatusCode::success_ok, content, headers);
@@ -1254,7 +1190,6 @@ namespace confighttp {
               bad_request(response, request, "Could not update administrator credentials");
               return;
             }
-            sessionCookie.clear(); // force re-login
             output_tree["status"] = true;
           }
         } else {
@@ -1269,10 +1204,9 @@ namespace confighttp {
         bad_request(response, request, error);
         return;
       }
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "SavePassword: "sv << e.what();
-      bad_request(response, request, e.what());
+      send_response(response, output_tree, SimpleWeb::StatusCode::success_ok, {{"Set-Cookie", admin_session.end()}});
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not update administrator credentials");
     }
   }
 
@@ -1309,9 +1243,8 @@ namespace confighttp {
       output_tree["status"] = true;
       output_tree["message"] = "OTP created, effective within 3 minutes.";
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "OTP creation failed: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not create one-time password");
     }
   }
 
@@ -1345,9 +1278,8 @@ namespace confighttp {
       std::string name = input_tree.value("name", "");
       output_tree["status"] = nvhttp::pin(pin, name, input_tree.value("request_id", ""));
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "SavePin: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not process pairing request");
     }
   }
 
@@ -1458,7 +1390,7 @@ namespace confighttp {
             .uuid = http::unique_id,
             .grant = crypto::client_grant_t {crypto::PERM::_all},
           };
-          BOOST_LOG(info) << "Launching app ["sv << app.name << "] from web UI"sv;
+          BOOST_LOG(info) << "Launching application from Web UI"sv;
           auto launch_session = nvhttp::make_launch_session(true, false, request->parse_query_string(), &named_cert);
           auto err = proc::proc.execute(app, launch_session);
           if (err) {
@@ -1472,12 +1404,11 @@ namespace confighttp {
           return;
         }
       }
-      BOOST_LOG(error) << "Couldn't find app with uuid ["sv << uuid << ']';
+      BOOST_LOG(error) << "Could not find the requested application"sv;
       bad_request(response, request, "Cannot find requested application");
     }
-    catch (std::exception &e) {
-      BOOST_LOG(warning) << "LaunchApp: "sv << e.what();
-      bad_request(response, request, e.what());
+    catch (const std::exception &) {
+      request_failed(response, request, "Could not launch application");
     }
   }
 
@@ -1501,9 +1432,8 @@ namespace confighttp {
       std::string uuid = input_tree.value("uuid", "");
       output_tree["status"] = nvhttp::find_and_stop_session(uuid, true);
       send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "Disconnect: "sv << e.what();
-      bad_request(response, request, e.what());
+    } catch (const std::exception &) {
+      request_failed(response, request, "Could not disconnect client");
     }
   }
 
@@ -1538,21 +1468,32 @@ namespace confighttp {
       std::string hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
       if (!boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password)
         return;
-      std::string sessionCookieRaw = crypto::rand_alphabet(64);
-      sessionCookie = util::hex(crypto::hash(sessionCookieRaw + config::sunshine.salt)).to_string();
-      cookie_creation_time = std::chrono::steady_clock::now();
       const SimpleWeb::CaseInsensitiveMultimap headers {
-        { "Set-Cookie", "soltstlan_session=" + sessionCookieRaw + "; Secure; SameSite=Strict; Max-Age=2592000; Path=/" }
+        {"Set-Cookie", admin_session.start(config::sunshine.salt)},
+        {"Cache-Control", "no-store"}
       };
       response->write(headers);
       fg.disable();
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "Web UI Login failed: ["sv << net::addr_to_normalized_string(request->remote_endpoint().address())
-                               << "]: "sv << e.what();
+    } catch (const std::exception &) {
+      BOOST_LOG(warning) << "Failed to process Web UI login"sv;
       response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
       fg.disable();
       return;
     }
+  }
+
+  /**
+   * @brief End the authenticated administrator session and expire its browser cookie.
+   */
+  void logout(resp_https_t response, req_https_t request) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
+      return;
+    }
+    const SimpleWeb::CaseInsensitiveMultimap headers {
+      {"Set-Cookie", admin_session.end()},
+      {"Cache-Control", "no-store"}
+    };
+    response->write(SimpleWeb::StatusCode::success_no_content, headers);
   }
 
   /**
@@ -1584,7 +1525,8 @@ namespace confighttp {
     server.resource["^/welcome/?$"]["GET"] = getWelcomePage;
     server.resource["^/login/?$"]["GET"] = getLoginPage;
     server.resource["^/troubleshooting/?$"]["GET"] = getTroubleshootingPage;
-    server.resource["^/api/login"]["POST"] = login;
+    server.resource["^/api/login$"]["POST"] = login;
+    server.resource["^/api/logout$"]["POST"] = logout;
     server.resource["^/api/pin$"]["GET"] = [](resp_https_t response, req_https_t request) {
       if (authenticate(response, request)) {
         send_response(response, nvhttp::pending_pin());
@@ -1620,8 +1562,8 @@ namespace confighttp {
     server.resource["^/images/soltstlan.ico$"]["GET"] = getFaviconImage;
     server.resource["^/images/soltstlan.svg$"]["GET"] = getSoltstlanLogoImage;
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
-    restrict_origins(server, http::origin_web_ui_allowed, [](resp_https_t response, const std::string &peer) {
-      BOOST_LOG(info) << "Web UI: ["sv << peer << "] -- denied"sv;
+    restrict_origins(server, http::origin_web_ui_allowed, [](resp_https_t response, const std::string &) {
+      BOOST_LOG(info) << "Web UI request denied by origin policy"sv;
       response->write(SimpleWeb::StatusCode::client_error_forbidden);
     });
     server.config.reuse_address = true;

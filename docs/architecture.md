@@ -55,7 +55,9 @@ Windows capture paths in `src/platform/windows/display_*.cpp` include Desktop Du
 
 ## Pairing and permissions
 
-Browser administration and client pairing have separate authentication paths. The browser uses the management login and `soltstlan_session` cookie. The client presents a PIN for the operator to confirm in the UI. `nvhttp.cpp` handles the ordered pairing exchange and registers a named client certificate with a UUID and permission mask. See `crypto::PERM` in `src/permissions.h` and the [permission matrix](security-hardening.md#permission-matrix).
+Browser administration and client pairing have separate authentication paths. The management server keeps one in-memory session digest. Its `soltstlan_session` cookie uses Secure, HttpOnly and SameSite=Strict. The cookie and server session expire after 15 days at most. [Logging out](security-hardening.md#administrator-privacy) ends the administrator session without disconnecting streams.
+
+The client presents a PIN for the operator to confirm in the UI. `nvhttp.cpp` handles the ordered pairing exchange and registers a named client certificate with a UUID and permission mask. See `crypto::PERM` in `src/permissions.h` and the [permission matrix](security-hardening.md#permission-matrix).
 
 All clients start with app listing and viewing. Grant launch and each input permission deliberately. Review clipboard and command permissions on the PIN page. Disable pairing after enrollment if appropriate. Unpair a lost device and review active sessions. Saving client edits invalidates current and pending sessions for that device.
 

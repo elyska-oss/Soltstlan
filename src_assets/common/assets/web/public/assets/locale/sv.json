@@ -424,9 +424,6 @@
     "wan_encryption_mode_2": "Krävs för alla klienter",
     "wan_encryption_mode_desc": "Detta avgör när kryptering kommer att användas vid streaming över Internet. Kryptering kan minska streamingprestandan, särskilt på mindre kraftfulla värdar och klienter."
   },
-  "login": {
-    "save_password": "Kom ihåg lösenord"
-  },
   "index": {
     "description": "Soltstlan är en självhostad spelstreaming-värd för Moonlight.",
     "download": "Ladda ner",
@@ -443,6 +440,8 @@
     "applications": "Applikationer",
     "configuration": "Konfiguration",
     "home": "Hem",
+    "logout": "Logga ut",
+    "logout_failed": "Det gick inte att logga ut. Sessionen kan fortfarande vara aktiv. Försök igen.",
     "password": "Ändra lösenord",
     "pin": "Pin",
     "theme_auto": "Automatiskt",

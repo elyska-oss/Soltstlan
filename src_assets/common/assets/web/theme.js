@@ -1,5 +1,17 @@
-const getStoredTheme = () => localStorage.getItem('soltstlan.theme')
-const setStoredTheme = theme => localStorage.setItem('soltstlan.theme', theme)
+const getStoredTheme = () => {
+    try {
+        return localStorage.getItem('soltstlan.theme')
+    } catch {
+        return null
+    }
+}
+const setStoredTheme = theme => {
+    try {
+        localStorage.setItem('soltstlan.theme', theme)
+    } catch {
+        // Apply the theme to this page even if storage is disabled.
+    }
+}
 
 export const getPreferredTheme = () => {
     const storedTheme = getStoredTheme()

@@ -3,38 +3,28 @@ function generateExamples(endpoint, method, body = null) {
   let psBodyString = '';
 
   if (body) {
-    const curlJsonString = JSON.stringify(body).replace(/"/g, '\\"');
-    curlBodyString = ` -d "${curlJsonString}"`;
-    psBodyString = `-Body (ConvertTo-Json ${JSON.stringify(body)})`;
+    const curlJsonString = JSON.stringify(body).replace(/'/g, "'\\''");
+    curlBodyString = ` -d '${curlJsonString}'`;
+    psBodyString = ` -Body '${JSON.stringify(body).replace(/'/g, "''")}'`;
   }
 
   return {
-    cURL: `curl -u user:pass -H "Content-Type: application/json" -X ${method.trim()} -k https://localhost:47990${endpoint.trim()}${curlBodyString}`,
-    Python: `import json
-import requests
-from requests.auth import HTTPBasicAuth
-
-requests.${method.trim().toLowerCase()}(
-    auth=HTTPBasicAuth('user', 'pass'),
+    cURL: `curl -b "$cookie_jar" -H "Content-Type: application/json" -X ${method.trim()} https://localhost:47990${endpoint.trim()}${curlBodyString}`,
+    Python: `response = session.${method.trim().toLowerCase()}(
     url='https://localhost:47990${endpoint.trim()}',
-    verify=False,${body ? `\n    json=${JSON.stringify(body)},` : ''}
-).json()`,
-    JavaScript: `fetch('https://localhost:47990${endpoint.trim()}', {
+    headers={'Content-Type': 'application/json'},${body ? `\n    data=${JSON.stringify(JSON.stringify(body))}.encode('utf-8'),` : ''}
+)`,
+    JavaScript: `fetch('${endpoint.trim()}', {
   method: '${method.trim()}',
   headers: {
-    'Authorization': 'Basic ' + btoa('user:pass'),
     'Content-Type': 'application/json',
   }${body ? `,\n  body: JSON.stringify(${JSON.stringify(body)}),` : ''}
-})
-.then(response => response.json())
-.then(data => console.log(data));`,
+});`,
     PowerShell: `Invoke-RestMethod \`
-  -SkipCertificateCheck \`
+  -WebSession $session \`
   -ContentType 'application/json' \`
   -Uri 'https://localhost:47990${endpoint.trim()}' \`
-  -Method ${method.trim()} \`
-  -Headers @{Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('user:pass'))}
-  ${psBodyString}`
+  -Method ${method.trim()}${psBodyString}`
   };
 }
 

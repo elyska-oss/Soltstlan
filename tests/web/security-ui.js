@@ -18,8 +18,9 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function open(t, path, locale = 'en', config = {}) {
+async function open(t, path, locale = 'en', config = {}, init) {
   const page = await browser.newPage({ serviceWorkers: 'block' });
+  if (init) await page.addInitScript(init);
   page.setDefaultTimeout(8000);
   const messages = JSON.parse(readFileSync(resolve(web, 'assets/locale', locale + '.json')));
   const errors = [];
@@ -78,8 +79,9 @@ async function open(t, path, locale = 'en', config = {}) {
         '/api/pin': pending
       };
       if (Object.hasOwn(data, url.pathname)) return route.fulfill({ json: data[url.pathname] });
-      const file = resolve(web, '.' + url.pathname);
-      if (file.startsWith(web + sep) && /^\/(assets\/|images\/|index\.html$|config\.html$|pin\.html$|apps\.html$)/.test(url.pathname)) {
+      const pathname = url.pathname === '/login' ? '/login.html' : url.pathname;
+      const file = resolve(web, '.' + pathname);
+      if (file.startsWith(web + sep) && /^\/(assets\/|images\/|index\.html$|config\.html$|pin\.html$|apps\.html$|login\.html$)/.test(pathname)) {
         return route.fulfill({ path: file });
       }
     }
@@ -90,6 +92,76 @@ async function open(t, path, locale = 'en', config = {}) {
   await page.locator('#app:not([v-cloak])').waitFor();
   return { page, messages, dialogs, posts, pending, video, display, commands, confirm: () => { approve = true; } };
 }
+
+test('login removes only legacy credentials and never saves credentials on submit', async t => {
+  const { page } = await open(t, '/login?redir=./config.html#network', 'en', {}, () => {
+    if (location.pathname !== '/login') return;
+    localStorage.setItem('soltstlan.login', JSON.stringify({ username: 'old', password: 'old' }));
+    localStorage.setItem('soltstlan.theme', 'dark');
+    localStorage.setItem('other.login', 'unrelated');
+    // Record even transient writes before the next page runs its own cleanup.
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (String(value).includes('fixture-password')) save.call(sessionStorage, 'credential-write', 'yes');
+      return save.call(this, key, value);
+    };
+  });
+  assert.equal(await page.locator('input[type=checkbox]').count(), 0);
+  assert.equal(await page.locator('#usernameInput').inputValue(), '');
+  assert.equal(await page.locator('#passwordInput').inputValue(), '');
+  assert.equal(await page.locator('#passwordInput').getAttribute('autocomplete'), 'current-password');
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), { 'soltstlan.theme': 'dark', 'other.login': 'unrelated' });
+  const requests = [];
+  await page.route(origin + '/api/login', route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ status: requests.length === 1 ? 401 : 200, body: '' });
+  });
+  await page.fill('#usernameInput', 'fixture');
+  await page.fill('#passwordInput', 'fixture-password');
+  await page.locator('button[type=submit]').click();
+  await page.locator('.alert-danger').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('soltstlan.login')), null);
+  await page.locator('button[type=submit]').click();
+  await page.waitForURL(origin + '/config.html#network');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], { username: 'fixture', password: 'fixture-password' });
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('credential-write')), null);
+});
+
+test('login renders even if browser storage is unavailable', async t => {
+  const { page } = await open(t, '/login', 'en', {}, () => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Denied', 'SecurityError'); } });
+  });
+  assert.equal(await page.locator('#passwordInput').isEditable(), true);
+});
+
+test('upgraded sessions clean up immediately and logout only navigates on success or expiry', async t => {
+  const { page, dialogs, messages } = await open(t, '/config.html', 'zh', {}, () => {
+    if (location.pathname === '/config.html') localStorage.setItem('soltstlan.login', 'invalid JSON');
+  });
+  assert.equal(await page.evaluate(() => localStorage.getItem('soltstlan.login')), null);
+  const logout = page.getByRole('button', { name: messages.navbar.logout, exact: true });
+  const requests = [];
+  await page.route(origin + '/api/logout', route => {
+    const request = route.request();
+    requests.push([request.method(), request.headers()['content-type'], request.postDataJSON()]);
+    return route.fulfill({ status: requests.length === 1 ? 500 : 204 });
+  });
+  const failed = page.waitForEvent('dialog');
+  await logout.click();
+  await failed;
+  assert.deepEqual(dialogs, [['alert', messages.navbar.logout_failed]]);
+  assert.equal(page.url(), origin + '/config.html');
+  await logout.click();
+  await page.waitForURL(origin + '/login');
+  assert.deepEqual(requests, Array(2).fill(['POST', 'application/json', {}]));
+  await page.goto(origin + '/config.html');
+  await page.route(origin + '/api/logout', route => route.fulfill({ status: 401 }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.navbar-toggler').click();
+  await logout.click();
+  await page.waitForURL(origin + '/login');
+});
 
 test('video status distinguishes live capture from probes and clears stale details after authentication failure', async t => {
   const { page, messages, video } = await open(t, '/index.html', 'zh');

@@ -1,6 +1,6 @@
 <template>
-  <nav class="navbar navbar-light navbar-expand-lg navbar-background header">
-    <div class="container">
+  <nav class="navbar navbar-light navbar-expand-xl navbar-background header">
+    <div class="container-xxl">
       <a class="navbar-brand" href="./" title="Soltstlan">
         <img src="/images/soltstlan.svg" height="40" alt=""> Soltstlan
       </a>
@@ -9,7 +9,7 @@
         <span class="navbar-toggler-icon"></span>
       </button>
       <div class="collapse navbar-collapse" id="navbarSupportedContent">
-        <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+        <ul class="navbar-nav me-auto mb-2 mb-xl-0">
           <li class="nav-item">
             <a class="nav-link" href="./"><i class="fas fa-fw fa-home"></i> {{ $t('navbar.home') }}</a>
           </li>
@@ -31,6 +31,11 @@
           <li class="nav-item">
             <ThemeToggle/>
           </li>
+          <li class="nav-item">
+            <button type="button" class="nav-link" :disabled="loggingOut" @click="logout">
+              <i class="fas fa-fw fa-sign-out-alt" aria-hidden="true"></i> {{ $t('navbar.logout') }}
+            </button>
+          </li>
         </ul>
       </div>
     </div>
@@ -42,8 +47,26 @@ import ThemeToggle from './ThemeToggle.vue'
 
 export default {
   components: { ThemeToggle },
-  created() {
-    console.log("Header mounted!")
+  data() {
+    return { loggingOut: false }
+  },
+  methods: {
+    async logout() {
+      this.loggingOut = true
+      try {
+        const response = await fetch('/api/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          redirect: 'error'
+        })
+        if (!response.ok && response.status !== 401) throw new Error()
+        location.replace('/login')
+      } catch {
+        this.loggingOut = false
+        window.alert(this.$t('navbar.logout_failed'))
+      }
+    }
   },
   mounted() {
     let el = document.querySelector("a[href='" + document.location.pathname + "']");

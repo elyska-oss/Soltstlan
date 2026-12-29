@@ -1,13 +1,20 @@
 # API
 
-Sunshine has a RESTful API which can be used to interact with the service.
+Soltstlan's management API uses an HTTPS session cookie. Unless otherwise specified, sign in before making API calls. Send JSON requests with `Content-Type: application/json`.
 
-Unless otherwise specified, authentication is required for all API calls. You can authenticate using
-basic authentication with the admin username and password.
+The examples assume a verified HTTPS connection and an authenticated client. Use a protected cookie jar (`$cookie_jar`) with cURL, a `requests.Session` called `session` in Python or a web session called `$session` in PowerShell. The JavaScript examples run in the management page.
 
 @htmlonly
 <script src="api.js"></script>
 @endhtmlonly
+
+## POST /api/login
+
+Send the administrator `username` and `password` as a JSON object. On success, keep the returned `soltstlan_session` cookie in the client's cookie jar. A successful login replaces the previous administrator session. Treat the cookie as a credential.
+
+## POST /api/logout
+
+Send an empty JSON object with the current session. A successful request returns HTTP 204, revokes the session on the host and expires the browser cookie. An expired or invalid session returns HTTP 401.
 
 ## GET /api/apps
 @copydoc confighttp::getApps()
