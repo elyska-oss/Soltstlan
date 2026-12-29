@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.0-beta.1 (2026-12-29)
+
+- Remove the Web UI's **Remember password** option. Opening the updated UI removes the old `soltstlan.login` entry for that browser profile and address when storage is available.
+- Add **Log out** to revoke the administrator session on the host. Mark the session cookie HttpOnly and align its lifetime with the existing 15-day server limit. Signing out leaves streams and pairings intact.
+- Stop printing configuration values, launch commands, working directories and hook commands in host diagnostics. Move routine device and network details to debug logging.
+- Explain which files remain after an interactive Windows uninstall. Settings, credentials and pairings are still preserved for reinstallation.
+
+After upgrading, revisit each management address used in each browser profile or clear its site data. Review older logs separately and rotate any exposed credentials. See [administrator privacy and host retirement](docs/security-hardening.md#administrator-privacy).
+
+The Windows x64 installer remains unsigned. Streaming protocols and driver support are unchanged from alpha.3.
+
 ## 0.1.0-alpha.3 (2026-12-29)
 
 - Use fictional Windows display IDs and an example monitor name in the management UI and configuration guide. Existing display selections are unchanged.
