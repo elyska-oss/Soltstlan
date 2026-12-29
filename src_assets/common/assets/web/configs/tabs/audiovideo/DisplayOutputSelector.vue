@@ -21,6 +21,7 @@ const outputNamePlaceholder = (props.platform === 'windows') ? '{00000000-0000-5
       {{ $tp('config.output_name_desc') }}<br>
       <PlatformLayout :platform="platform">
         <template #windows>
+          {{ $t('config.output_name_debug') }}
           <pre style="white-space: pre-line;">
             <b>&nbsp;&nbsp;{</b>
             <b>&nbsp;&nbsp;&nbsp;&nbsp;"device_id": "{{ outputNamePlaceholder }}"</b>

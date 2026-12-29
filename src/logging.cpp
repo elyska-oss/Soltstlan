@@ -163,8 +163,8 @@ namespace logging {
         }
         // Rename the current log file to the backup name
         std::filesystem::rename(log_file, backup_log_file);
-      } catch (std::exception& e) {
-        std::cout << "Failed to rotate log file: " << e.what() << std::endl;
+      } catch (const std::exception &) {
+        std::cout << "Failed to rotate log file. Check the log directory and permissions." << std::endl;
       }
     }
 
@@ -238,10 +238,9 @@ namespace logging {
           BOOST_LOG(verbose) << message;
           break;
         case display_device::Logger::LogLevel::debug:
-          BOOST_LOG(debug) << message;
-          break;
         case display_device::Logger::LogLevel::info:
-          BOOST_LOG(info) << message;
+          // The library includes device IDs and monitor names in informational messages.
+          BOOST_LOG(debug) << message;
           break;
         case display_device::Logger::LogLevel::warning:
           BOOST_LOG(warning) << message;

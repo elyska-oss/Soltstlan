@@ -307,8 +307,6 @@ namespace rtsp_stream {
       auto content_length = 0;
       for (auto option = req->options; option != nullptr; option = option->next) {
         if ("Content-length"sv == option->option) {
-          BOOST_LOG(debug) << "Found Content-Length: "sv << option->content << " bytes"sv;
-
           // If content_length > bytes read, then we need to store current data read,
           // to be appended by the next read.
           std::string_view content {option->content};
@@ -1121,7 +1119,6 @@ namespace rtsp_stream {
       for (auto option = req->options; option != nullptr; option = option->next) {
         if ("Host"sv == option->option) {
           std::string_view content {option->content};
-          BOOST_LOG(debug) << "Found Host: "sv << content;
           config.audio.flags[audio::config_t::HIGH_QUALITY] = (content.find("0.0.0.0"sv) == std::string::npos);
         }
       }
@@ -1282,45 +1279,12 @@ namespace rtsp_stream {
   }
 
   void print_msg(PRTSP_MESSAGE msg) {
-    std::string_view type = msg->type == TYPE_RESPONSE ? "RESPONSE"sv : "REQUEST"sv;
-
-    std::string_view payload {msg->payload, (size_t) msg->payloadLength};
-    std::string_view protocol {msg->protocol};
-    auto seqnm = msg->sequenceNumber;
-    std::string_view messageBuffer {msg->messageBuffer};
-
-    BOOST_LOG(debug) << "type ["sv << type << ']';
-    BOOST_LOG(debug) << "sequence number ["sv << seqnm << ']';
-    BOOST_LOG(debug) << "protocol :: "sv << protocol;
-    BOOST_LOG(debug) << "payload :: "sv << payload;
-
+    // Keep request targets, headers and payloads out of diagnostic logs.
+    const auto type = msg->type == TYPE_RESPONSE ? "response"sv : "request"sv;
+    BOOST_LOG(debug) << "RTSP "sv << type << ", sequence "sv << msg->sequenceNumber
+                     << ", payload bytes "sv << msg->payloadLength;
     if (msg->type == TYPE_RESPONSE) {
-      auto &resp = msg->message.response;
-
-      auto statuscode = resp.statusCode;
-      std::string_view status {resp.statusString};
-
-      BOOST_LOG(debug) << "statuscode :: "sv << statuscode;
-      BOOST_LOG(debug) << "status :: "sv << status;
-    } else {
-      auto &req = msg->message.request;
-
-      std::string_view command {req.command};
-      std::string_view target {req.target};
-
-      BOOST_LOG(debug) << "command :: "sv << command;
-      BOOST_LOG(debug) << "target :: "sv << target;
+      BOOST_LOG(debug) << "RTSP status "sv << msg->message.response.statusCode;
     }
-
-    for (auto option = msg->options; option != nullptr; option = option->next) {
-      std::string_view content {option->content};
-      std::string_view name {option->option};
-
-      BOOST_LOG(debug) << name << " :: "sv << content;
-    }
-
-    BOOST_LOG(debug) << "---Begin MessageBuffer---"sv << std::endl
-                     << messageBuffer << std::endl
-                     << "---End MessageBuffer---"sv << std::endl;
   }
 }  // namespace rtsp_stream

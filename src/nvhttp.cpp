@@ -214,12 +214,12 @@ namespace nvhttp {
 
             // Add the command entry to the list.
             commands.push_back({cmd, elevated});
-          } catch (const std::exception& e) {
-            BOOST_LOG(warning) << "Error parsing command entry: " << e.what();
+          } catch (const std::exception &) {
+            BOOST_LOG(warning) << "Failed to parse a client command entry"sv;
           }
         }
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Error retrieving key \"" << key << "\": " << e.what();
+      } catch (const std::exception &) {
+        BOOST_LOG(warning) << "Failed to read client command entries"sv;
       }
     } else {
       BOOST_LOG(debug) << "Key \"" << key << "\" not found in the JSON.";
@@ -240,8 +240,8 @@ namespace nvhttp {
       try {
         std::ifstream in(config::nvhttp.file_state);
         in >> root;
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
+      } catch (const std::exception &) {
+        BOOST_LOG(error) << "Could not read the host state file"sv;
         return false;
       }
     } else if (ec) {
@@ -323,8 +323,8 @@ namespace nvhttp {
       out << serialized;
       out.close();
       return true;
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "Couldn't write "sv << config::nvhttp.file_state << ": "sv << e.what();
+    } catch (const std::exception &) {
+      BOOST_LOG(error) << "Could not write the host state file"sv;
       return false;
     }
   }
@@ -357,7 +357,7 @@ namespace nvhttp {
   void load_state() {
     std::lock_guard file_lock(http::state_file_mutex);
     if (!fs::exists(config::nvhttp.file_state)) {
-      BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
+      BOOST_LOG(info) << "No host state file found"sv;
       http::unique_id = uuid_util::uuid_t::generate().string();
       return;
     }
@@ -366,8 +366,8 @@ namespace nvhttp {
     try {
       std::ifstream in(config::nvhttp.file_state);
       in >> tree;
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
+    } catch (const std::exception &) {
+      BOOST_LOG(error) << "Could not read the host state file"sv;
       return;
     }
 
@@ -499,10 +499,8 @@ namespace nvhttp {
     if (named_cert_p->display_mode.empty()) {
       auto mode_str = get_arg(args, "mode", config::video.fallback_mode.c_str());
       mode = std::stringstream(mode_str);
-      BOOST_LOG(info) << "Display mode for client ["sv << named_cert_p->name <<"] requested to ["sv << mode_str << ']';
     } else {
       mode = std::stringstream(named_cert_p->display_mode);
-      BOOST_LOG(info) << "Display mode for client ["sv << named_cert_p->name <<"] overriden to ["sv << named_cert_p->display_mode << ']';
     }
 
     // Split mode by the char "x", to populate width/height/fps
@@ -533,6 +531,8 @@ namespace nvhttp {
       launch_session->fps = 60000; // 60fps * 1000 denominator
     }
 
+    BOOST_LOG(info) << "Session display mode: "sv << launch_session->width << 'x' << launch_session->height
+                    << " at "sv << launch_session->fps << " mHz"sv;
     launch_session->device_name = named_cert_p->name.empty() ? "SoltstlanDisplay"s : named_cert_p->name;
     launch_session->unique_id = named_cert_p->uuid;
     launch_session->grant = named_cert_p->grant;
@@ -1406,7 +1406,7 @@ namespace nvhttp {
         });
 
         if (app_iter == apps.end()) {
-          BOOST_LOG(error) << "Couldn't find app with ID ["sv << appid_str << "] or UUID ["sv << appuuid_str << ']';
+          BOOST_LOG(error) << "Could not find the requested application"sv;
           tree.put("root.<xmlattr>.status_code", 404);
           tree.put("root.<xmlattr>.status_message", "Cannot find requested application");
           tree.put("root.gamesession", 0);

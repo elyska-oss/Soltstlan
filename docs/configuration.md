@@ -162,7 +162,9 @@ On a fresh Windows installation, **Launch on Startup** starts `SoltstlanService`
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The minimum log level printed to standard out.
+            The minimum level for the host log and standard output after startup.
+            Debug and verbose logging may include device identifiers and network addresses.
+            Review the [log locations and privacy guidance](security-hardening.md#administrator-privacy) before sharing diagnostics.
         </td>
     </tr>
     <tr>
@@ -1017,9 +1019,10 @@ Follow the default audio device when it changes. Enabled by default.
             <br>
             **Windows:**
             <br>
-            At startup, Soltstlan lists the detected displays. The device IDs in this example are fictional.
+            Set `min_log_level = debug` temporarily and restart Soltstlan. Open Troubleshooting to view the startup log.
+            The device IDs in this example are fictional.
             @code{}
-            Info: Currently available display devices:
+            Debug: Currently available display devices:
             [
               {
                 "device_id": "{00000000-0000-5000-8000-000000000001}",
@@ -1066,7 +1069,7 @@ Follow the default audio device when it changes. Enabled by default.
               }
             ]
             @endcode
-            Copy the `device_id` of your chosen display from your own startup log.
+            Copy the `device_id` of your chosen display from your own startup log. Return the log level to `info` afterwards.
             }
         </td>
     </tr>

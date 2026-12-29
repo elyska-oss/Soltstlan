@@ -182,7 +182,7 @@ namespace audio {
       }
     }
 
-    BOOST_LOG(info) << "Selected audio sink: "sv << *sink;
+    BOOST_LOG(debug) << "Selected audio sink: "sv << *sink;
 
     // Only the first to start a session may change the default sink
     if (!ref->sink_flag->exchange(true, std::memory_order_acquire)) {

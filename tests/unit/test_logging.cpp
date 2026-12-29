@@ -8,6 +8,7 @@
 #include <format>
 #include <random>
 #include <src/logging.h>
+#include <src/process.h>
 
 namespace {
   std::array log_levels = {
@@ -23,6 +24,14 @@ namespace {
 }  // namespace
 
 struct LogLevelsTest: testing::TestWithParam<decltype(log_levels)::value_type> {};
+
+TEST(LogPrivacy, FailedLookupOmitsTheExecutableAndArguments) {
+  const auto env = boost::this_process::environment();
+  EXPECT_TRUE(proc::find_working_directory("soltstlan-missing-fixture --key=private-fixture-argument", env).empty());
+  EXPECT_TRUE(log_checker::line_contains(log_file, "Unable to find the configured executable"));
+  EXPECT_FALSE(log_checker::line_contains(log_file, "soltstlan-missing-fixture"));
+  EXPECT_FALSE(log_checker::line_contains(log_file, "private-fixture-argument"));
+}
 
 INSTANTIATE_TEST_SUITE_P(
   Logging,

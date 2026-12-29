@@ -567,11 +567,7 @@ namespace stream {
 
     auto cb = _map_type_cb.find(type);
     if (cb == std::end(_map_type_cb)) {
-      BOOST_LOG(debug)
-        << "type [Unknown] { "sv << util::hex(type).to_string_view() << " }"sv << std::endl
-        << "---data---"sv << std::endl
-        << util::hex_vec(payload) << std::endl
-        << "---end data---"sv;
+      BOOST_LOG(debug) << "Unknown control type "sv << util::hex(type).to_string_view() << ", bytes: "sv << payload.size();
     } else {
       cb->second(session, payload);
     }
@@ -584,7 +580,7 @@ namespace stream {
     if (res > 0) {
       auto session = get_session(event.peer, event.data);
       if (!session) {
-        BOOST_LOG(warning) << "Rejected connection from ["sv << platf::from_sockaddr((sockaddr *) &event.peer->address.address) << "]: it's not properly set up"sv;
+        BOOST_LOG(warning) << "Rejected connection without a matching stream setup"sv;
         enet_peer_disconnect_now(event.peer, 0);
 
         return;
@@ -896,8 +892,7 @@ namespace stream {
     }
 
     if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
-      TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
-      BOOST_LOG(warning) << "Couldn't send gamepad feedback to ["sv << addr << ':' << port << ']';
+      BOOST_LOG(warning) << "Could not send gamepad feedback to the client"sv;
 
       return -1;
     }
@@ -924,8 +919,7 @@ namespace stream {
 
     auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
     if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
-      TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
-      BOOST_LOG(warning) << "Couldn't send HDR mode to ["sv << addr << ':' << port << ']';
+      BOOST_LOG(warning) << "Could not send HDR mode to the client"sv;
 
       return -1;
     }
@@ -1042,7 +1036,7 @@ namespace stream {
 
       if (cmdIndex < config::sunshine.server_cmds.size()) {
         const auto& cmd = config::sunshine.server_cmds[cmdIndex];
-        BOOST_LOG(info) << "Executing server command: " << cmd.cmd_name;
+        BOOST_LOG(info) << "Executing server command at index "sv << static_cast<int>(cmdIndex);
 
         auto exec_thread = std::thread([&cmd, grant = session->grant] {
           if (!grant.allows_stream_action(crypto::PERM::server_cmd)) {
@@ -1175,8 +1169,7 @@ namespace stream {
           auto session = *pos;
 
           if (now > session->pingTimeout) {
-            auto address = session->control.peer ? platf::from_sockaddr((sockaddr *) &session->control.peer->address.address) : session->control.expected_peer_address;
-            BOOST_LOG(info) << address << ": Ping Timeout"sv;
+            BOOST_LOG(info) << "Client ping timed out"sv;
             session::stop(*session);
           }
 
@@ -1908,12 +1901,12 @@ namespace stream {
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
       if (msg.find(expected_payload) != std::string::npos) {
         // Match the new PING payload format
-        BOOST_LOG(debug) << "Received ping [v2] from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
+        BOOST_LOG(debug) << "Received ping [v2]"sv;
       } else if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1) && msg == "PING"sv) {
         // Match the legacy fixed PING payload only if the new type is not supported
-        BOOST_LOG(debug) << "Received ping [v1] from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
+        BOOST_LOG(debug) << "Received ping [v1]"sv;
       } else {
-        BOOST_LOG(debug) << "Received non-ping from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
+        BOOST_LOG(debug) << "Received unexpected packet while waiting for ping"sv;
         current_time = std::chrono::steady_clock::now();
         continue;
       }
@@ -2036,9 +2029,9 @@ namespace stream {
             auto env = proc::proc.get_env();
             boost::filesystem::path working_dir = proc::find_working_directory(cmd.cmd, env);
             auto child = platf::run_command(cmd.elevated, true, cmd.cmd, working_dir, env, nullptr, ec, nullptr);
-            BOOST_LOG(info) << "Spawning client undo command ["sv << cmd.cmd << "] in ["sv << working_dir << ']';
+            BOOST_LOG(info) << "Running client cleanup command"sv;
             if (ec) {
-              BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd.cmd << "]: System: "sv << ec.message();
+              BOOST_LOG(warning) << "Failed to start client cleanup command: "sv << ec.message();
             } else {
               child.detach();
             }
@@ -2120,9 +2113,9 @@ namespace stream {
             auto env = proc::proc.get_env();
             boost::filesystem::path working_dir = proc::find_working_directory(cmd.cmd, env);
             auto child = platf::run_command(cmd.elevated, true, cmd.cmd, working_dir, env, nullptr, ec, nullptr);
-            BOOST_LOG(info) << "Spawning client do command ["sv << cmd.cmd << "] in ["sv << working_dir << ']';
+            BOOST_LOG(info) << "Running client preparation command"sv;
             if (ec) {
-              BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd.cmd << "]: System: "sv << ec.message();
+              BOOST_LOG(warning) << "Failed to start client preparation command: "sv << ec.message();
             } else {
               child.detach();
             }

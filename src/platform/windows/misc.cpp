@@ -526,12 +526,11 @@ namespace platf {
   /**
    * @brief Create a `bp::child` object from the results of launching a process.
    * @param process_launched A boolean indicating if the launch was successful.
-   * @param cmd The command that was used to launch the process.
    * @param ec A reference to an `std::error_code` object that will store any error that occurred during the launch.
    * @param process_info A reference to a `PROCESS_INFORMATION` structure that contains information about the new process.
    * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch failed.
    */
-  bp::child create_boost_child_from_results(bool process_launched, const std::string &cmd, std::error_code &ec, PROCESS_INFORMATION &process_info) {
+  bp::child create_boost_child_from_results(bool process_launched, std::error_code &ec, PROCESS_INFORMATION &process_info) {
     // Use RAII to ensure the process is closed when we're done with it, even if there was an error.
     auto close_process_handles = util::fail_guard([process_launched, process_info]() {
       if (process_launched) {
@@ -548,7 +547,7 @@ namespace platf {
     if (process_launched) {
       // If the launch was successful, create a new bp::child object representing the new process
       auto child = bp::child((bp::pid_t) process_info.dwProcessId);
-      BOOST_LOG(info) << cmd << " running with PID "sv << child.id();
+      BOOST_LOG(info) << "Started process with PID "sv << child.id();
       return child;
     } else {
       auto winerror = GetLastError();
@@ -775,7 +774,7 @@ namespace platf {
     auto raw_cmd_parts = boost::program_options::split_winmain(raw_cmd_w);
     if (raw_cmd_parts.empty()) {
       // This is highly unexpected, but we'll just return the raw string and hope for the best.
-      BOOST_LOG(warning) << "Failed to split command string: "sv << raw_cmd;
+      BOOST_LOG(warning) << "Failed to split command string"sv;
       return from_utf8(raw_cmd);
     }
 
@@ -829,7 +828,7 @@ namespace platf {
       //
       // FIXME: Maybe we can improve this in the future.
       if (res == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)) {
-        BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
+        BOOST_LOG(warning) << "No file association found, using the command shell"sv;
         std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");
         needs_cmd_escaping = true;
 
@@ -845,7 +844,7 @@ namespace platf {
     }
 
     if (res != S_OK) {
-      BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << raw_cmd << " ["sv << util::hex(res).to_string_view() << ']';
+      BOOST_LOG(warning) << "Failed to query command string ["sv << util::hex(res).to_string_view() << ']';
       return from_utf8(raw_cmd);
     }
 
@@ -960,7 +959,6 @@ namespace platf {
       match_pos += match_replacement.size();
     }
 
-    BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
     return cmd_string;
   }
 
@@ -1084,7 +1082,7 @@ namespace platf {
     }
 
     // Use the results of the launch to create a bp::child object
-    return create_boost_child_from_results(ret, cmd, ec, process_info);
+    return create_boost_child_from_results(ret, ec, process_info);
   }
 
   /**
@@ -1098,9 +1096,9 @@ namespace platf {
 
     auto child = run_command(false, false, url, working_dir, _env, nullptr, ec, nullptr);
     if (ec) {
-      BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
+      BOOST_LOG(warning) << "Couldn't open URL: "sv << ec.message();
     } else {
-      BOOST_LOG(info) << "Opened url ["sv << url << "]"sv;
+      BOOST_LOG(info) << "Opened URL in browser"sv;
       child.detach();
     }
   }

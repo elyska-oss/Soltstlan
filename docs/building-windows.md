@@ -106,7 +106,7 @@ After packaging, check the guest name with `hostname`. In elevated x64 PowerShel
 ./tests/security/windows-lifecycle.ps1 -DisposableVm TEST-VM -PackageDirectory cmake-build-windows/cpack_artifacts
 ```
 
-The script checks the QEMU manufacturer and computer name and refuses the local option in CI. These checks cannot establish isolation or snapshot availability. Save test results and restore the snapshot after success or failure. The separate `-DisposableRunner` option requires manual dispatch on a GitHub-hosted Windows runner.
+The script checks the QEMU manufacturer and computer name and refuses the local option in CI. These checks cannot establish isolation or snapshot availability. With the service stopped, the test runs the installed host with `--version` and checks console output, the host log and its backup for synthetic configuration values. Save test results and restore the snapshot after success or failure. The separate `-DisposableRunner` option requires manual dispatch on a GitHub-hosted Windows runner.
 
 For an interactive disposable guest without SudoVDA, append `-CheckServiceStop` to the VM command. The regular test opts out of autostart. The additional check tests the default automatic launch with discovery, the tray and Steam audio installation disabled. It also checks manual and disabled modes across upgrades. It limits the managed rules to a test address, confirms that the management port listens on loopback and checks the child process exit code after stopping the service. A service timeout that kills the host fails the test.
 

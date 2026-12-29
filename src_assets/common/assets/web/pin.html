@@ -550,8 +550,6 @@
         client.edit_do = JSON.parse(JSON.stringify(client.do || []));
         client.edit_undo = JSON.parse(JSON.stringify(client.undo || []));
         currentEditingClient = client;
-
-        console.log(client.do, client.undo)
       },
       cancelEdit(client) {
         currentEditingClient = null;

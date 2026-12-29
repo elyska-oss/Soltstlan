@@ -145,6 +145,34 @@ function Invoke-Installer([string]$File, [string]$Arguments) {
     if ($result.ExitCode) { throw "Installer failed with $($result.ExitCode)" }
 }
 
+function Assert-StartupLogPrivacy {
+    # --version runs the installed parser and both logging paths without starting a streaming host.
+    $log = Join-Path $root 'soltstlan-config\soltstlan.log'
+    $stdout = Join-Path $root 'soltstlan-config\fixture-stdout.txt'
+    $stderr = Join-Path $root 'soltstlan-config\fixture-stderr.txt'
+    foreach ($level in 'info', 'verbose') {
+        Set-Content -LiteralPath $config -Encoding ascii -Value @(
+            "min_log_level = $level"
+            'sunshine_name = private-fixture-name'
+            'global_prep_cmd = [{"do":"private-fixture-do","undo":"private-fixture-undo"}]'
+            'server_cmd = [{"name":"test","cmd":"private-fixture-server"}]'
+        )
+        $result = Start-Process -FilePath $exe -WorkingDirectory $root -ArgumentList '--version' -Wait -PassThru `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        if ($result.ExitCode -or !(Select-String -Quiet -SimpleMatch 'version: ' -LiteralPath $log) -or
+            !(Select-String -Quiet -SimpleMatch 'version: ' -LiteralPath $stdout)) {
+            throw "Missing startup diagnostics at $level"
+        }
+        if (Select-String -Quiet -SimpleMatch 'private-fixture-' -LiteralPath $stdout,$stderr,$log) {
+            throw "Startup exposed a configuration value at $level"
+        }
+    }
+    if (!(Test-Path -LiteralPath "$log.backup") -or
+        (Select-String -Quiet -SimpleMatch 'private-fixture-' -LiteralPath "$log.backup")) {
+        throw 'Missing or unsafe rotated log'
+    }
+}
+
 function Get-ReadyHost {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     do {
@@ -228,6 +256,7 @@ try {
         Assert-ServiceStop
         Assert-SharedState 'service stop' $before
     }
+    Assert-StartupLogPrivacy
     Set-Content -LiteralPath $config -Encoding ascii -Value 'port = 50000','lan_encryption_mode = 1','origin_web_ui_allowed = lan'
     Set-Content -LiteralPath $scopes -Encoding ascii -Value '192.0.2.19/32'
     $hash = (Get-FileHash $config).Hash

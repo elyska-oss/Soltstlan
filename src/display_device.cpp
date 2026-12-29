@@ -697,8 +697,7 @@ namespace display_device {
         }
 
         // If we have failed to revert settings then we will try to do it next time only if a device was added/removed
-        BOOST_LOG(warning) << "Failed to revert display device configuration (will retry once devices are added or removed). Enabling all of the available devices:\n"
-                           << toJson(available_devices);
+        BOOST_LOG(warning) << "Failed to revert display configuration. Will retry when devices are added or removed.";
         tried_out_devices.swap(available_devices);
       },
                                     scheduler_option);
@@ -726,8 +725,9 @@ namespace display_device {
       const auto available_devices {DD_DATA.sm_instance->execute([](auto &settings_iface) {
         return settings_iface.enumAvailableDevices();
       })};
-      BOOST_LOG(info) << "Currently available display devices:\n"
-                      << toJson(available_devices);
+      BOOST_LOG(info) << "Available display count: " << available_devices.size();
+      BOOST_LOG(debug) << "Currently available display devices:\n"
+                       << toJson(available_devices);
 
       // In case we have failed to revert configuration before shutting down, we should
       // do it now.

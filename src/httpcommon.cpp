@@ -112,8 +112,8 @@ namespace http {
       return inputTree.find("username") != inputTree.not_found() &&
              inputTree.find("password") != inputTree.not_found() &&
              inputTree.find("salt") != inputTree.not_found();
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "validating user credentials: "sv << e.what();
+    } catch (const std::exception &) {
+      BOOST_LOG(error) << "Could not validate administrator credential state"sv;
     }
 
     return false;
@@ -127,8 +127,8 @@ namespace http {
       config::sunshine.username = inputTree.get<std::string>("username");
       config::sunshine.password = inputTree.get<std::string>("password");
       config::sunshine.salt = inputTree.get<std::string>("salt");
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "loading user credentials: "sv << e.what();
+    } catch (const std::exception &) {
+      BOOST_LOG(error) << "Could not load administrator credential state"sv;
       return -1;
     }
     return 0;
@@ -152,37 +152,37 @@ namespace http {
     std::error_code err_code {};
     fs::create_directories(pkey_dir, err_code);
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't create directory ["sv << pkey_dir << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Could not create private key directory: "sv << err_code.message();
       return -1;
     }
 
     fs::create_directories(cert_dir, err_code);
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't create directory ["sv << cert_dir << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Could not create certificate directory: "sv << err_code.message();
       return -1;
     }
 
     if (file_handler::write_file(pkey.c_str(), creds.pkey)) {
-      BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.pkey << ']';
+      BOOST_LOG(error) << "Could not write the host private key"sv;
       return -1;
     }
 
     if (file_handler::write_file(cert.c_str(), creds.x509)) {
-      BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.cert << ']';
+      BOOST_LOG(error) << "Could not write the host certificate"sv;
       return -1;
     }
 
     fs::permissions(pkey_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, err_code);
 
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't change permissions of ["sv << config::nvhttp.pkey << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Could not set private key permissions: "sv << err_code.message();
       return -1;
     }
 
     fs::permissions(cert_path, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read | fs::perms::owner_write, fs::perm_options::replace, err_code);
 
     if (err_code) {
-      BOOST_LOG(error) << "Couldn't change permissions of ["sv << config::nvhttp.cert << "] :"sv << err_code.message();
+      BOOST_LOG(error) << "Could not set certificate permissions: "sv << err_code.message();
       return -1;
     }
 
@@ -198,14 +198,14 @@ namespace http {
     }
 
     if (std::string file_dir = file_handler::get_parent_directory(file); !file_handler::make_directory(file_dir)) {
-      BOOST_LOG(error) << "Couldn't create directory ["sv << file_dir << ']';
+      BOOST_LOG(error) << "Could not create download directory"sv;
       curl_easy_cleanup(curl);
       return false;
     }
 
     FILE *fp = fopen(file.c_str(), "wb");
     if (!fp) {
-      BOOST_LOG(error) << "Couldn't open ["sv << file << ']';
+      BOOST_LOG(error) << "Could not open the download destination"sv;
       curl_easy_cleanup(curl);
       return false;
     }
@@ -220,7 +220,7 @@ namespace http {
 #endif
     CURLcode result = curl_easy_perform(curl);
     if (result != CURLE_OK) {
-      BOOST_LOG(error) << "Couldn't download ["sv << url << ", code:" << result << ']';
+      BOOST_LOG(error) << "Download failed with curl code "sv << result;
     }
     curl_easy_cleanup(curl);
     fclose(fp);

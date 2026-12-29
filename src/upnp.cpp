@@ -340,7 +340,7 @@ namespace upnp {
         }
 
         if (!mapped) {
-          BOOST_LOG(info) << "Completed UPnP port mappings to "sv << lan_addr_str << " via "sv << urls->rootdescURL;
+          BOOST_LOG(info) << "Completed UPnP port mappings"sv;
         }
 
         // If we are listening on IPv6 and the IGD has an IPv6 firewall enabled, try to create IPv6 firewall pinholes

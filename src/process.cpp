@@ -147,11 +147,9 @@ namespace proc {
     auto parts = boost::program_options::split_unix(cmd);
 #endif
     if (parts.empty()) {
-      BOOST_LOG(error) << "Unable to parse command: "sv << cmd;
+      BOOST_LOG(error) << "Unable to parse command"sv;
       return boost::filesystem::path();
     }
-
-    BOOST_LOG(debug) << "Parsed target ["sv << parts.at(0) << "] from command ["sv << cmd << ']';
 
     // If the target is a URL, don't parse any further here
     if (parts.at(0).find("://") != std::string::npos) {
@@ -163,12 +161,10 @@ namespace proc {
     if (!cmd_path.is_absolute()) {
       cmd_path = boost::process::v1::search_path(parts.at(0));
       if (cmd_path.empty()) {
-        BOOST_LOG(error) << "Unable to find executable ["sv << parts.at(0) << "]. Is it in your PATH?"sv;
+        BOOST_LOG(error) << "Unable to find the configured executable. Check the path and PATH."sv;
         return boost::filesystem::path();
       }
     }
-
-    BOOST_LOG(debug) << "Resolved target ["sv << parts.at(0) << "] to path ["sv << cmd_path << ']';
 
     // Now that we have a complete path, we can just use parent_path()
     return cmd_path.parent_path();
@@ -475,11 +471,11 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd.do_cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Do Cmd: ["sv << cmd.do_cmd << "] elevated: " << cmd.elevated;
+      BOOST_LOG(info) << "Running preparation command"sv;
       auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
 
       if (ec) {
-        BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
+        BOOST_LOG(error) << "Failed to start preparation command: "sv << ec.message();
         // We don't want any prep commands failing launch of the desktop.
         // This is to prevent the issue where users reboot their PC and need to log in with Sunshine.
         // permission_denied is typically returned when the user impersonation fails, which can happen when user is not signed in yet.
@@ -491,7 +487,7 @@ namespace proc {
       child.wait();
       auto ret = child.exit_code();
       if (ret != 0 && ec != std::errc::permission_denied) {
-        BOOST_LOG(error) << '[' << cmd.do_cmd << "] failed with code ["sv << ret << ']';
+        BOOST_LOG(error) << "Preparation command exited with code "sv << ret;
         return -1;
       }
     }
@@ -502,10 +498,10 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Spawning ["sv << cmd << "] in ["sv << working_dir << ']';
+      BOOST_LOG(info) << "Launching detached command"sv;
       auto child = platf::run_command(_app.elevated, true, cmd, working_dir, _env, _pipe.get(), ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd << "]: System: "sv << ec.message();
+        BOOST_LOG(warning) << "Failed to start detached command: "sv << ec.message();
       } else {
         child.detach();
       }
@@ -518,10 +514,10 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(_app.cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << working_dir << ']';
+      BOOST_LOG(info) << "Launching application"sv;
       _process = platf::run_command(_app.elevated, true, _app.cmd, working_dir, _env, _pipe.get(), ec, &_process_group);
       if (ec) {
-        BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << ec.message();
+        BOOST_LOG(warning) << "Failed to launch application: "sv << ec.message();
         return -1;
       }
     }
@@ -635,7 +631,7 @@ namespace proc {
   }
 
   void proc_t::resume() {
-    BOOST_LOG(info) << "Session resuming for app [" << _app_name << "].";
+    BOOST_LOG(info) << "Resuming application session"sv;
 
     if (!_app.state_cmds.empty()) {
       auto exec_thread = std::thread([cmd_list = _app.state_cmds, app_working_dir = _app.working_dir, _env = _env]() mutable {
@@ -656,11 +652,11 @@ namespace proc {
           boost::filesystem::path working_dir = app_working_dir.empty() ?
                                                   find_working_directory(cmd.do_cmd, _env) :
                                                   boost::filesystem::path(app_working_dir);
-          BOOST_LOG(info) << "Executing Resume Cmd: ["sv << cmd.do_cmd << "] elevated: " << cmd.elevated;
+          BOOST_LOG(info) << "Running resume command"sv;
           auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, nullptr, ec, nullptr);
 
           if (ec) {
-            BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
+            BOOST_LOG(error) << "Failed to start resume command: "sv << ec.message();
             break;
           }
 
@@ -668,7 +664,7 @@ namespace proc {
 
           auto ret = child.exit_code();
           if (ret != 0 && ec != std::errc::permission_denied) {
-            BOOST_LOG(error) << '[' << cmd.do_cmd << "] failed with code ["sv << ret << ']';
+            BOOST_LOG(error) << "Resume command exited with code "sv << ret;
             break;
           }
         }
@@ -685,12 +681,12 @@ namespace proc {
     }
 
     if (_app.terminate_on_pause) {
-      BOOST_LOG(info) << "Terminating app [" << _app_name << "] when all clients are disconnected. Pause commands are skipped.";
+      BOOST_LOG(info) << "Terminating application after disconnect. Pause commands are skipped."sv;
       terminate();
       return;
     }
 
-    BOOST_LOG(info) << "Session pausing for app [" << _app_name << "].";
+    BOOST_LOG(info) << "Pausing application session"sv;
 
     if (!_app.state_cmds.empty()) {
       auto exec_thread = std::thread([cmd_list = _app.state_cmds, app_working_dir = _app.working_dir, _env = _env]() mutable {
@@ -710,11 +706,11 @@ namespace proc {
           boost::filesystem::path working_dir = app_working_dir.empty() ?
                                                   find_working_directory(cmd.undo_cmd, _env) :
                                                   boost::filesystem::path(app_working_dir);
-          BOOST_LOG(info) << "Executing Pause Cmd: ["sv << cmd.undo_cmd << "] elevated: " << cmd.elevated;
+          BOOST_LOG(info) << "Running pause command"sv;
           auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, nullptr, ec, nullptr);
 
           if (ec) {
-            BOOST_LOG(error) << "Couldn't run ["sv << cmd.undo_cmd << "]: System: "sv << ec.message();
+            BOOST_LOG(error) << "Failed to start pause command: "sv << ec.message();
             break;
           }
 
@@ -722,7 +718,7 @@ namespace proc {
 
           auto ret = child.exit_code();
           if (ret != 0 && ec != std::errc::permission_denied) {
-            BOOST_LOG(error) << '[' << cmd.undo_cmd << "] failed with code ["sv << ret << ']';
+            BOOST_LOG(error) << "Pause command exited with code "sv << ret;
             break;
           }
         }
@@ -764,18 +760,18 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd.undo_cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Undo Cmd: ["sv << cmd.undo_cmd << ']';
+      BOOST_LOG(info) << "Running cleanup command"sv;
       auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
 
       if (ec) {
-        BOOST_LOG(warning) << "System: "sv << ec.message();
+        BOOST_LOG(warning) << "Failed to start cleanup command: "sv << ec.message();
       }
 
       child.wait();
       auto ret = child.exit_code();
 
       if (ret != 0) {
-        BOOST_LOG(warning) << "Return code ["sv << ret << ']';
+        BOOST_LOG(warning) << "Cleanup command exited with code "sv << ret;
       }
     }
 
@@ -999,7 +995,7 @@ namespace proc {
     std::error_code code;
     if (!std::filesystem::exists(app_image_path, code)) {
       // return default box image if image does not exist
-      BOOST_LOG(warning) << "Couldn't find app image at path ["sv << app_image_path << ']';
+      BOOST_LOG(warning) << "Could not find the configured application image"sv;
       return DEFAULT_APP_IMAGE_PATH;
     }
 
@@ -1161,8 +1157,8 @@ namespace proc {
     if (fileTree.contains("version")) {
       try {
         file_version = fileTree["version"].get<int>();
-      } catch (const std::exception& e) {
-        BOOST_LOG(info) << "Cannot parse apps.json version, treating as v1: " << e.what();
+      } catch (const std::exception &) {
+        BOOST_LOG(info) << "Cannot parse apps.json version, treating as v1"sv;
       }
     }
 
@@ -1283,7 +1279,7 @@ namespace proc {
       try {
         std::string content = file_handler::read_file(file_name.c_str());
         tree = nlohmann::json::parse(content);
-      } catch (const std::exception& e) {
+      } catch (const std::exception &) {
         BOOST_LOG(warning) << "Couldn't read apps.json properly! Apps will not be loaded."sv;
         break;
       }
@@ -1420,8 +1416,8 @@ namespace proc {
         }
 
         fail_count = 0;
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Error happened during app loading: "sv << e.what();
+      } catch (const std::exception &) {
+        BOOST_LOG(error) << "Failed to load application definitions. Check apps.json."sv;
 
         fail_count += 1;
 
@@ -1438,8 +1434,8 @@ namespace proc {
 
         try {
           migrate(tree, file_name);
-        } catch (std::exception &e) {
-          BOOST_LOG(error) << "Error happened during migration: "sv << e.what();
+        } catch (const std::exception &) {
+          BOOST_LOG(error) << "Failed to migrate application definitions"sv;
           break;
         }
 

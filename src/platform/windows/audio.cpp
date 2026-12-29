@@ -738,7 +738,7 @@ namespace platf::audio {
           "virtual-"s + formats[2].name + device_id,
         });
       } else if (!config::audio.virtual_sink.empty()) {
-        BOOST_LOG(warning) << "Couldn't find the specified virtual audio sink " << config::audio.virtual_sink;
+        BOOST_LOG(warning) << "Could not find the configured virtual audio sink"sv;
       }
 
       return sink;
@@ -788,7 +788,7 @@ namespace platf::audio {
         auto virtual_sink_info = extract_virtual_sink_info(assigned_sink);
         if (virtual_sink_info) {
           mic->default_endpt_changed_cb = [this] {
-            BOOST_LOG(info) << "Resetting sink to ["sv << assigned_sink << "] after default changed";
+            BOOST_LOG(info) << "Restoring the selected audio sink after a default device change"sv;
             set_sink(assigned_sink);
           };
         }
@@ -820,7 +820,7 @@ namespace platf::audio {
         if (matched) {
           return matched->second;
         } else {
-          BOOST_LOG(error) << "Couldn't find audio sink " << sink;
+          BOOST_LOG(error) << "Could not find the selected audio sink"sv;
           return std::nullopt;
         }
       }
@@ -877,9 +877,9 @@ namespace platf::audio {
         if (status) {
           // Depending on the format of the string, we could get either of these errors
           if (status == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) || status == E_INVALIDARG) {
-            BOOST_LOG(warning) << "Audio sink not found: "sv << sink;
+            BOOST_LOG(warning) << "Audio sink not found"sv;
           } else {
-            BOOST_LOG(warning) << "Couldn't set ["sv << sink << "] to role ["sv << x << "]: 0x"sv << util::hex(status).to_string_view();
+            BOOST_LOG(warning) << "Could not set audio sink for role ["sv << x << "]: 0x"sv << util::hex(status).to_string_view();
           }
 
           ++failure;

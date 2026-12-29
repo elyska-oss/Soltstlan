@@ -69,7 +69,7 @@ namespace config {
       if (preset == "full_res") {
         return nvenc::nvenc_two_pass::full_resolution;
       }
-      BOOST_LOG(warning) << "config: unknown nvenc_twopass value: " << preset;
+      BOOST_LOG(warning) << "config: unknown nvenc_twopass value, using quarter resolution"sv;
       return nvenc::nvenc_two_pass::quarter_resolution;
     }
 
@@ -1148,15 +1148,7 @@ namespace config {
     }
 #endif
 
-    for (auto &[name, val] : vars) {
-    #ifdef _WIN32
-      BOOST_LOG(info) << "config: ["sv << name << "] -- ["sv << utf8ToAcp(val) << ']';
-    #else
-      BOOST_LOG(info) << "config: ["sv << name << "] -- ["sv << val << ']';
-    #endif
-      modified_config_settings[name] = val;
-    }
-
+    // Keep raw settings out of startup output. The Windows service also captures it.
     bool_f(vars, "headless_mode", video.headless_mode);
     bool_f(vars, "limit_framerate", video.limit_framerate);
     bool_f(vars, "double_refreshrate", video.double_refreshrate);
@@ -1510,9 +1502,9 @@ namespace config {
       apply_config(std::move(vars));
       config_loaded = true;
     } catch (const std::filesystem::filesystem_error &err) {
-      BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
+      BOOST_LOG(fatal) << "Failed to apply config: "sv << err.code().message();
     } catch (const boost::filesystem::filesystem_error &err) {
-      BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
+      BOOST_LOG(fatal) << "Failed to apply config: "sv << err.code().message();
     }
 
 #ifdef _WIN32
