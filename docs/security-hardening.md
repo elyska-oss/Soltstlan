@@ -27,6 +27,21 @@ Empty or malformed encryption values cannot opt a new installation into compatib
 
 The Web UI only requests a restart after the host confirms a successful configuration write. If saving fails, check permissions, free space and the contents of the configuration file before restarting. A failed write can leave a partial file. Keep a protected backup.
 
+## Administrator privacy
+
+Use a unique administrator password and a password manager. The Web UI no longer saves passwords in browser storage. On each page load it removes the old `soltstlan.login` entry without reading it. This only reaches the current browser profile and origin when storage is available. Visit the updated UI at each address previously used, including different hostnames and ports, or clear the corresponding site data manually. Review saved logins in the browser separately. Change any password that might have been exposed.
+
+Choose **Log out** before leaving a shared computer. This revokes the administrator session on the host and expires its cookie. A new login, password change or host restart also invalidates the previous session. The maximum lifetime is 15 days. Closing a tab does not end the session. Paired clients and active streams are independent of administrator login.
+
+Keep secrets out of command lines, configuration values and application output. The host omits configuration dumps and command lines from its own logs. Debug and verbose levels can still include client names, device IDs and network addresses. Hardware and failure diagnostics can identify a machine. Review every file before sharing it. Programs and scripts can produce their own logs.
+
+### Retiring a Windows host
+
+1. Log out, clear the relevant browser site data, stop streaming and uninstall Soltstlan. Confirm that the host and service have stopped. Ordinary and silent uninstalls retain data for reinstallation.
+2. If you no longer need this host, review its [state files](architecture.md#startup-and-state) before removing them. The default directory is `%ProgramFiles%\Soltstlan\soltstlan-config`. It contains the host identity, private key, administrator credential state, pairings, applications and display settings. Losing this identity requires pairing clients again.
+3. Review `soltstlan.log` and `soltstlan.log.backup` in the configuration directory and `soltstlan-service.log` in the service temporary directory (usually `%SystemRoot%\Temp`). Check custom file paths, application output, exported diagnostics and backups separately. Older logs can contain full commands and secrets. Rotate any exposed credentials or tokens.
+4. Remove only data you have confirmed belongs to this retired host. Leave other installations, shared drivers and shared certificates intact.
+
 ## Permission matrix
 
 | Action | Required authority | Newly paired |
@@ -74,4 +89,4 @@ See the [dependency inventory and release record procedure](third-party.md) and 
 - Check that only the intended clients can reach the streaming ports. Inspect legacy firewall rules, VPN routes and any policy applied by the network administrator.
 - On a trusted LAN, test Moonlight and Artemis separately. Confirm the displayed address, default denial of launch, individual grants, encrypted video and audio, reconnect and revocation. Restart the host and check that the changes persist.
 - Use the [Windows acceptance checklist](building-windows.md#windows-acceptance-checklist) for release candidates. Verify display restoration and audio with the actual hardware.
-- Logs can include device names, network metadata and configured commands. Remove sensitive details before sharing diagnostics.
+- Check the [log locations and retained data](#administrator-privacy). Remove sensitive details before sharing diagnostics.

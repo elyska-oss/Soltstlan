@@ -271,6 +271,10 @@ SectionEnd
   !insertmacro SoltstlanRemoveDisplay
 !endif
   ; Preserve configuration and all shared drivers.
+  ${IfNot} ${Silent}
+  ${AndIf} ${FileExists} "$INSTDIR\soltstlan-config\*.*"
+    MessageBox MB_OK|MB_ICONINFORMATION "Soltstlan keeps settings, credentials, pairings and logs in $INSTDIR\soltstlan-config for reinstallation.$\r$\n$\r$\nBefore transferring this PC, review that folder, the service log in the Windows temporary directory and browser site data." /SD IDOK
+  ${EndIf}
 !macroend
 
 !macro SoltstlanShortcut

@@ -33,6 +33,8 @@ You need a Windows x64 PC with an active display, a working graphics driver and 
 
 The Windows service is named `SoltstlanService`. Settings and pairing data live in `%ProgramFiles%\Soltstlan\soltstlan-config`. Upgrades preserve the service startup mode by default. Uninstalling leaves configuration, credentials and shared drivers in place.
 
+After upgrading from an alpha, revisit each management address you used to clear old saved credentials. [Review browser data and log copies](docs/security-hardening.md#administrator-privacy) before sharing diagnostics or transferring a computer.
+
 Back up the configuration before upgrading. Review the [LAN and firewall settings](docs/security-hardening.md) and [migration checklist](docs/building-windows.md#optional-migration) when moving from another host. Soltstlan does not import credentials automatically.
 
 ## Development

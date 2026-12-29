@@ -33,6 +33,8 @@ Soltstlan 是一款基于 Apollo 和 Sunshine 的 Windows 串流主机软件。�
 
 Windows 服务名为 `SoltstlanService`，配置和配对数据保存在 `%ProgramFiles%\Soltstlan\soltstlan-config`。升级默认保留服务的启动方式。卸载后，配置、凭据和共享驱动仍会保留。
 
+从 Alpha 版升级后，请在用过的每个浏览器配置文件中重新打开原来的管理地址，以清除旧版保存的登录凭据。若已更换地址或禁用站点存储，请手动清除原站点数据。分享日志或转交电脑前，请检查[浏览器数据和日志副本](docs/security-hardening.md#administrator-privacy)。
+
 请在升级前备份配置。从其他串流主机迁移时，请先检查[局域网与防火墙设置](docs/security-hardening.md)，并参考[手动迁移清单](docs/building-windows.md#optional-migration)。Soltstlan 不会自动导入其他主机的凭据。
 
 ## 开发与反馈

@@ -11,7 +11,7 @@ Include the affected revision, Windows and client versions, required access, exp
 ## Supported deployment
 
 - Run on a trusted private LAN. Keep management on the host, LAN and WAN encryption mandatory, UPnP disabled and router ports closed. For remote access use a trusted VPN with restricted peer routes. Check the [upgrade and firewall guide](docs/security-hardening.md) before updating an existing installation.
-- Use a unique administrator password. Remember Password stores credentials in browser storage. Leave it unchecked on shared machines. Different storage keys cannot isolate services sharing a browser origin.
+- Use a unique administrator password and a password manager. Log out of the Web UI when finished. After upgrading from an alpha, [clear old browser data and review retained logs](docs/security-hardening.md#administrator-privacy).
 - Confirm the pairing address. All new clients start with listing and viewing. Review input, clipboard, application and command permissions individually. Disable pairing when unused. Remove obsolete devices and verify that revocation persisted after restart.
 - The Windows service starts the host as SYSTEM in the interactive session. Protect the installation tree, configuration, browser session, application definitions and all hooks. Never copy a host private key or import an unverified driver certificate.
 
