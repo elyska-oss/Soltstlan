@@ -4,10 +4,13 @@
  */
 
 // standard includes
+#include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <queue>
+#include <string_view>
 
 // lib includes
 #include <boost/endian/arithmetic.hpp>
@@ -27,11 +30,12 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
-#include "physical_display.h"
 #include "network.h"
+#include "physical_display.h"
 #include "platform/common.h"
 #include "process.h"
 #include "stream.h"
+#include "stream_packet_validation.h"
 #include "sync.h"
 #include "system_tray.h"
 #include "thread_safe.h"
@@ -274,6 +278,8 @@ namespace stream {
 
   class control_server_t {
   public:
+    using callback_t = std::function<void(session_t *, control_payload_t)>;
+
     int bind(net::af_e address_family, std::uint16_t port) {
       _host = net::host_create(address_family, _addr, port);
 
@@ -299,9 +305,9 @@ namespace stream {
      * @param payload The payload of the message.
      * @param reinjected `true` if this message is being reprocessed after decryption.
      */
-    void call(std::uint16_t type, session_t *session, const std::string_view &payload, bool reinjected);
+    void call(std::uint16_t type, session_t *session, control_payload_t payload, bool reinjected);
 
-    void map(uint16_t type, std::function<void(session_t *, const std::string_view &)> cb) {
+    void map(uint16_t type, callback_t cb) {
       _map_type_cb.emplace(type, std::move(cb));
     }
 
@@ -321,7 +327,7 @@ namespace stream {
     }
 
     // Callbacks
-    std::unordered_map<std::uint16_t, std::function<void(session_t *, const std::string_view &)>> _map_type_cb;
+    std::unordered_map<std::uint16_t, callback_t> _map_type_cb;
 
     // All active sessions (including those still waiting for a peer to connect)
     sync_util::sync_t<std::vector<session_t *>> _sessions;
@@ -558,7 +564,7 @@ namespace stream {
    * @param payload The payload of the message.
    * @param reinjected `true` if this message is being reprocessed after decryption.
    */
-  void control_server_t::call(std::uint16_t type, session_t *session, const std::string_view &payload, bool reinjected) {
+  void control_server_t::call(std::uint16_t type, session_t *session, control_payload_t payload, bool reinjected) {
     // If we are using the encrypted control stream protocol, drop any messages that come off the wire unencrypted
     if (session->config.controlProtocolType == 13 && !reinjected && type != packetTypes[IDX_ENCRYPTED]) {
       BOOST_LOG(error) << "Dropping unencrypted message on encrypted control stream: "sv << util::hex(type).to_string_view();
@@ -594,12 +600,13 @@ namespace stream {
             net::packet_t packet {event.packet};
             if (session->state == session::state_e::STOPPING) break;
 
-            const auto type = control_type({packet->data, packet->dataLength});
+            const control_payload_t bytes {packet->data, packet->dataLength};
+            const auto type = control_type(bytes);
             if (!type) {
+              BOOST_LOG(warning) << "Control: Missing packet type"sv;
               break;
             }
-            std::string_view payload {(char *) packet->data + sizeof(*type), packet->dataLength - sizeof(*type)};
-            call(*type, session, payload, false);
+            call(util::endian::little(*type), session, bytes.subspan(sizeof(*type)), false);
           }
           break;
         case ENET_EVENT_TYPE_CONNECT:
@@ -947,81 +954,88 @@ namespace stream {
     return true;
   }
 
+  static std::string_view ciphertext_view(control_payload_t tagged_cipher) {
+    return {reinterpret_cast<const char *>(tagged_cipher.data()), tagged_cipher.size()};
+  }
+
   void controlBroadcastThread(control_server_t *server) {
-    server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *, control_payload_t) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
     });
 
-    server->map(packetTypes[IDX_START_A], [&](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_START_A], [](session_t *, control_payload_t) {
       BOOST_LOG(debug) << "type [IDX_START_A]"sv;
     });
 
-    server->map(packetTypes[IDX_START_B], [&](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_START_B], [](session_t *, control_payload_t) {
       BOOST_LOG(debug) << "type [IDX_START_B]"sv;
     });
 
-    server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
-      int32_t *stats = (int32_t *) payload.data();
-      auto count = stats[0];
-      std::chrono::milliseconds t {stats[1]};
-
-      auto lastGoodFrame = stats[3];
+    server->map(packetTypes[IDX_LOSS_STATS], [](session_t *, control_payload_t payload) {
+      const auto stats = parse_loss_stats(payload);
+      if (!stats) {
+        BOOST_LOG(warning) << "Control: Truncated loss statistics"sv;
+        return;
+      }
 
       BOOST_LOG(verbose)
         << "type [IDX_LOSS_STATS]"sv << std::endl
         << "---begin stats---" << std::endl
-        << "loss count since last report [" << count << ']' << std::endl
-        << "time in milli since last report [" << t.count() << ']' << std::endl
-        << "last good frame [" << lastGoodFrame << ']' << std::endl
+        << "loss count since last report [" << stats->count << ']' << std::endl
+        << "time in milli since last report [" << stats->t << ']' << std::endl
+        << "last good frame [" << stats->lastGoodFrame << ']' << std::endl
         << "---end stats---";
     });
 
-    server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [](session_t *session, control_payload_t) {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
       session->video.idr_events->raise(true);
     });
 
-    server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
-      auto frames = (std::int64_t *) payload.data();
-      auto firstFrame = frames[0];
-      auto lastFrame = frames[1];
+    server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [](session_t *session, control_payload_t payload) {
+      const auto frames = parse_invalidate_ref_frames(payload);
+      if (!frames) {
+        BOOST_LOG(warning) << "Control: Truncated reference frame range"sv;
+        return;
+      }
 
       BOOST_LOG(debug)
         << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
-        << "firstFrame [" << firstFrame << ']' << std::endl
-        << "lastFrame [" << lastFrame << ']';
+        << "firstFrame [" << frames->firstFrame << ']' << std::endl
+        << "lastFrame [" << frames->lastFrame << ']';
 
-      session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
+      session->video.invalidate_ref_frames_events->raise(std::make_pair(frames->firstFrame, frames->lastFrame));
     });
 
-    server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_INPUT_DATA], [](session_t *session, control_payload_t payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
-      auto tagged_cipher_length = util::endian::big(*(int32_t *) payload.data());
-      std::string_view tagged_cipher {payload.data() + sizeof(tagged_cipher_length), (size_t) tagged_cipher_length};
+      const auto tagged_cipher = parse_legacy_input_data(payload);
+      if (!tagged_cipher) {
+        BOOST_LOG(warning) << "Control: Invalid legacy input length"sv;
+        return;
+      }
 
       std::vector<uint8_t> plaintext;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.legacy_input_enc_iv;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
-        // something went wrong :(
-
+      if (cipher.decrypt(ciphertext_view(*tagged_cipher), plaintext, &iv)) {
         BOOST_LOG(error) << "Failed to verify tag"sv;
 
         session::stop(*session);
         return;
       }
 
-      if (tagged_cipher_length >= 16 + iv.size()) {
-        std::copy(payload.end() - 16, payload.end(), std::begin(iv));
+      if (tagged_cipher->size() >= crypto::cipher::tag_size + iv.size()) {
+        std::ranges::copy(tagged_cipher->last(iv.size()), iv.begin());
       }
 
       input::passthrough(session->input, std::move(plaintext), session->grant);
     });
 
-    server->map(packetTypes[IDX_EXEC_SERVER_CMD], [server](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_EXEC_SERVER_CMD], [](session_t *session, control_payload_t payload) {
       BOOST_LOG(debug) << "type [IDX_EXEC_SERVER_CMD]"sv;
 
       if (!session->grant.allows_stream_action(crypto::PERM::server_cmd)) {
@@ -1032,7 +1046,7 @@ namespace stream {
       if (payload.empty()) {
         return;
       }
-      const auto cmdIndex = static_cast<uint8_t>(payload.front());
+      const auto cmdIndex = payload.front();
 
       if (cmdIndex < config::sunshine.server_cmds.size()) {
         const auto& cmd = config::sunshine.server_cmds[cmdIndex];
@@ -1060,7 +1074,7 @@ namespace stream {
       }
     });
 
-    server->map(packetTypes[IDX_SET_CLIPBOARD], [server](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_SET_CLIPBOARD], [](session_t *session, control_payload_t payload) {
       BOOST_LOG(info) << "type [IDX_SET_CLIPBOARD] size: "sv << payload.size();
 
       if (!session->grant.allows_stream_action(crypto::PERM::clipboard_set)) {
@@ -1069,7 +1083,7 @@ namespace stream {
       }
     });
 
-    server->map(packetTypes[IDX_FILE_TRANSFER_NONCE_REQUEST], [server](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_FILE_TRANSFER_NONCE_REQUEST], [](session_t *session, control_payload_t payload) {
       BOOST_LOG(info) << "type [IDX_FILE_TRANSFER_NONCE_REQUEST] size: "sv << payload.size();
 
       if (!session->grant.allows_stream_action(crypto::PERM::file_upload)) {
@@ -1078,21 +1092,14 @@ namespace stream {
       }
     });
 
-    server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
+    server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, control_payload_t payload) {
       BOOST_LOG(verbose) << "type [IDX_ENCRYPTED]"sv;
 
-      auto header = (control_encrypted_p) (payload.data() - 2);
-
-      auto length = util::endian::little(header->length);
-      auto seq = util::endian::little(header->seq);
-
-      if (length < (16 + 4 + 4)) {
-        BOOST_LOG(warning) << "Control: Runt packet"sv;
+      const auto packet = parse_encrypted_control_packet(payload);
+      if (!packet) {
+        BOOST_LOG(warning) << "Control: Invalid encrypted packet length"sv;
         return;
       }
-
-      auto tagged_cipher_length = length - 4;
-      std::string_view tagged_cipher {(char *) header->payload(), (size_t) tagged_cipher_length};
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.incoming_iv;
@@ -1106,41 +1113,43 @@ namespace stream {
         // The sequence number is 32 bits long which allows for 2^32 control stream messages
         // to be received from each client before the IV repeats.
         iv.resize(12);
-        std::copy_n((uint8_t *) &seq, sizeof(seq), std::begin(iv));
+        const auto seq = util::endian::little(packet->seq);
+        std::memcpy(iv.data(), &seq, sizeof(seq));
         iv[10] = 'C';  // Client originated
         iv[11] = 'C';  // Control stream
       } else {
         // Nvidia's old style encryption uses a 16-byte IV
         iv.resize(16);
 
-        iv[0] = (std::uint8_t) seq;
+        iv[0] = static_cast<std::uint8_t>(packet->seq);
       }
 
       std::vector<uint8_t> plaintext;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
-        // something went wrong :(
-
+      if (cipher.decrypt(ciphertext_view(packet->tagged_cipher), plaintext, &iv)) {
         BOOST_LOG(error) << "Failed to verify tag"sv;
 
         session::stop(*session);
         return;
       }
 
-      auto type = *(std::uint16_t *) plaintext.data();
-      std::string_view next_payload {(char *) plaintext.data() + 4, plaintext.size() - 4};
+      const auto header = parse_decrypted_control_header(plaintext);
+      if (!header) {
+        BOOST_LOG(warning) << "Control: Truncated decrypted header"sv;
+        return;
+      }
 
-      if (type == packetTypes[IDX_ENCRYPTED]) {
+      if (header->type == packetTypes[IDX_ENCRYPTED]) {
         BOOST_LOG(error) << "Bad packet type [IDX_ENCRYPTED] found"sv;
         session::stop(*session);
         return;
       }
 
-      // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
-      if (type == packetTypes[IDX_INPUT_DATA]) {
-        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+      // The legacy input handler would try to decrypt this payload a second time.
+      if (header->type == packetTypes[IDX_INPUT_DATA]) {
+        plaintext.erase(plaintext.begin(), plaintext.begin() + sizeof(control_header_v2));
         input::passthrough(session->input, std::move(plaintext), session->grant);
       } else {
-        server->call(type, session, next_payload, true);
+        server->call(header->type, session, header->payload, true);
       }
     });
 
