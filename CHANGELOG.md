@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.0-beta.2 (2026-12-30)
+
+- Upgrade Web UI administrator password hashes to salted PBKDF2-HMAC-SHA256 (600,000 iterations) with constant-time verification and automatic in-place migration on first successful login. Store new Windows administrator credentials in `credentials/credentials.json` inside a directory restricted to `SYSTEM` and `Administrators`, while preserving existing `soltstlan_state.json` credentials on upgrades and unelevated `--shortcut` launches.
+- Add per-IP and global exponential backoff (`HTTP 429` with `Retry-After`) to `/api/login`, require `Content-Type: application/json` for `/api/quit`, enforce HTTPS `images.igdb.com` binary writes and bounded timeouts and 20 MiB limits for cover downloads, and reject configuration line or list injection and Web UI edits to local-only paths (`log_path`, `file_apps`, `credentials_file`, `file_state`, `pkey`, `cert`) and `allow_elevated_commands`.
+- Disable silent Windows UAC elevation (`TokenLinkedToken`) by default behind local opt-in `allow_elevated_commands = enabled`, open application `output` logs under user impersonation instead of `SYSTEM`, replace the stack VLA Windows environment block with a sanitized heap builder and serialized `PATH` updates, and harden `soltstlansvc.exe` to launch `soltstlan.exe` by absolute path with a private, non-reparse-point `soltstlan-config\soltstlan-service.log`.
+- Harden streaming protocol and pairing parsing: validate control packet lengths and endian-safe headers before decryption or dispatch, enforce full GCM authentication tags and negative cipher-init error returns, bound encrypted and plaintext RTSP reads, prevent zero-FPS division, sanitize `surroundParams` at ingress, validate pairing requests before storing sessions, and fix duplicate responses in `setClipboard`.
+
+Existing hosts keep using their previous `soltstlan_state.json` credentials until changed and upgrade their password hash in place on the first successful login. Installations that rely on `elevated: true` applications, hooks or server commands must explicitly set `allow_elevated_commands = enabled` locally in `soltstlan.conf` and restart the service. Review [security hardening](docs/security-hardening.md) before enabling elevated commands or LAN Web UI access.
+
+The Windows x64 installer remains unsigned. Streaming protocols and driver support are unchanged from beta.1.
+
 ## 0.1.0-beta.1 (2026-12-30)
 
 - Remove the Web UI's **Remember password** option. Opening the updated UI removes the old `soltstlan.login` entry for that browser profile and address when storage is available.
