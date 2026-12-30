@@ -135,6 +135,29 @@ test('login renders even if browser storage is unavailable', async t => {
   assert.equal(await page.locator('#passwordInput').isEditable(), true);
 });
 
+for (const locale of ['en', 'zh']) {
+  test('login explains server backoff with or without a retry time in ' + locale, async t => {
+    const { page, messages } = await open(t, '/login', locale);
+    let retryAfter = '30';
+    await page.route(origin + '/api/login', route => route.fulfill({
+      status: 429,
+      headers: retryAfter ? { 'Retry-After': retryAfter } : {},
+      json: { status: false }
+    }));
+    await page.fill('#usernameInput', 'fixture');
+    await page.fill('#passwordInput', 'fixture-password');
+    const submit = page.locator('button[type=submit]');
+    const error = page.getByRole('alert');
+    await submit.click();
+    await error.waitFor();
+    assert.match(await error.innerText(), locale === 'en' ? /30 seconds/ : /30 秒/);
+    retryAfter = '';
+    await submit.click();
+    await error.filter({ hasText: messages.welcome.login_rate_limited }).waitFor();
+    assert.equal(await submit.isEnabled(), true);
+  });
+}
+
 test('upgraded sessions clean up immediately and logout only navigates on success or expiry', async t => {
   const { page, dialogs, messages } = await open(t, '/config.html', 'zh', {}, () => {
     if (location.pathname === '/config.html') localStorage.setItem('soltstlan.login', 'invalid JSON');

@@ -49,6 +49,27 @@ test('password changes and logins share verification and upgrade before issuing 
   assert.ok(login.indexOf('admin_session.start(config::sunshine.salt)') > login.indexOf('http::reload_user_creds('));
 });
 
+test('login checks normalized peer backoff before doing password work and reports a retry delay', () => {
+  const router = read('src/confighttp.cpp');
+  const login = router.slice(router.indexOf('void login('), router.indexOf('void logout('));
+  assert.ok(login.includes('net::addr_to_normalized_string(request->remote_endpoint().address())'));
+  const check = login.indexOf('login_rate_limiter.retry_after(peer)');
+  assert.ok(check >= 0 && check < login.indexOf('http::verify_user_password('));
+  assert.ok(login.includes('login_rate_limiter.record_failure(peer)'));
+  assert.ok(login.includes('login_rate_limiter.reset()'));
+  assert.ok(router.slice(router.indexOf('void savePassword('), router.indexOf('void getOTP(')).includes('login_rate_limiter.reset()'));
+  assert.ok(router.includes('client_error_too_many_requests'));
+  assert.ok(router.includes('"Retry-After"'));
+  const page = read('src_assets/common/assets/web/login.html');
+  assert.ok(page.includes('res.status === 429'));
+  assert.ok(page.includes("res.headers.get('Retry-After')"));
+  for (const locale of ['en', 'zh']) {
+    const {welcome} = JSON.parse(read('src_assets/common/assets/web/public/assets/locale/' + locale + '.json'));
+    assert.ok(welcome.login_retry_after.includes('{count}'));
+    assert.ok(welcome.login_rate_limited);
+  }
+});
+
 test('certificate callback never waives an unknown issuer', () => {
   assert.doesNotMatch(read('src/crypto.cpp'), /case\s+X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY/);
 });

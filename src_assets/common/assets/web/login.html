@@ -29,7 +29,7 @@
           <button type="submit" class="btn btn-primary w-100 mb-2" v-bind:disabled="loading">
             {{ $t('welcome.login') }}
           </button>
-          <div class="alert alert-danger" v-if="error"><b>{{ $t('_common.error') }}</b> {{error}}</div>
+          <div class="alert alert-danger" role="alert" v-if="error"><b>{{ $t('_common.error') }}</b> {{error}}</div>
           <div class="alert alert-success" v-if="success">
             <b>{{ $t('_common.success') }}</b> {{ $t('welcome.login_success') }}
           </div>
@@ -79,12 +79,16 @@
             } else {
               location.replace('/' + hash);
             }
+          } else if (res.status === 429) {
+            const seconds = Number(res.headers.get('Retry-After'));
+            this.error = Number.isSafeInteger(seconds) && seconds > 0
+              ? this.$t('welcome.login_retry_after', seconds)
+              : this.$t('welcome.login_rate_limited');
+            this.loading = false;
+          } else if (res.status === 401) {
+            throw new Error('Please check your username and password');
           } else {
-            if (res.status === 401) {
-              throw new Error('Please check your username and password')
-            } else {
-              throw new Error(`Server returned ${res.status}`);
-            }
+            throw new Error(`Server returned ${res.status}`);
           }
         }).catch((e) => {
           this.loading = false;

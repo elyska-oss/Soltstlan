@@ -711,6 +711,8 @@
     "create_creds_alert": "需要下面的账户信息才能访问 Soltstlan 的 Web UI 。请妥善保存，因为你再也不会见到它们！",
     "greeting": "欢迎使用 Soltstlan！",
     "login": "登录",
+    "login_rate_limited": "登录失败次数过多，请稍后重试。",
+    "login_retry_after": "登录失败次数过多，请在 {count} 秒后重试。",
     "welcome_success": "此页面将很快重新加载，您的浏览器将询问您新的账户信息",
     "login_success": "此页面将重新加载。"
   }

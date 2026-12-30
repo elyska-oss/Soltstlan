@@ -35,6 +35,8 @@ Upgrades preserve existing directory permissions. Review them and any custom `cr
 
 The host stores a salted PBKDF2-HMAC-SHA256 hash with 600,000 iterations. The first successful login with a legacy SHA-256 record upgrades it in place before starting a session. If the update fails, check file permissions and free space before retrying. A password change also generates a new salt.
 
+Five consecutive failed logins pause new attempts for 30 seconds. Further failures after each pause increase the wait to 60 seconds, 120 seconds and then five minutes. The host tracks both the connecting IP and the single administrator account, so a pause can also affect other devices. HTTP 429 responses include the remaining seconds in `Retry-After`. Retrying during a pause does not extend it. A successful login or password change resets the counters.
+
 Use a unique administrator password and a password manager. The Web UI no longer saves passwords in browser storage. On each page load it removes the old `soltstlan.login` entry without reading it. This only reaches the current browser profile and origin when storage is available. Visit the updated UI at each address previously used, including different hostnames and ports, or clear the corresponding site data manually. Review saved logins in the browser separately. Change any password that might have been exposed.
 
 Choose **Log out** before leaving a shared computer. This revokes the administrator session on the host and expires its cookie. A new login, password change or host restart also invalidates the previous session. The maximum lifetime is 15 days. Closing a tab does not end the session. Paired clients and active streams are independent of administrator login.

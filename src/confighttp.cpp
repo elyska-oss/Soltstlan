@@ -40,6 +40,7 @@
 #include "utility.h"
 #include "uuid.h"
 #include "web_ui_origin.h"
+#include "web_ui_rate_limit.h"
 #include "web_ui_session.h"
 
 #ifdef _WIN32
@@ -73,6 +74,7 @@ namespace confighttp {
   };
 
   static web_session_t admin_session;
+  static login_rate_limiter_t login_rate_limiter;
 
   /**
    * @brief Log the request details.
@@ -116,6 +118,16 @@ namespace confighttp {
       {"Content-Security-Policy", "frame-ancestors 'none';"}
     };
     response->write(code, tree.dump(), headers);
+  }
+
+  void send_login_backoff(resp_https_t response, std::chrono::seconds wait) {
+    constexpr auto code = SimpleWeb::StatusCode::client_error_too_many_requests;
+    send_response(
+      response,
+      {{"status_code", static_cast<int>(code)}, {"status", false}, {"error", "Too many failed login attempts"}},
+      code,
+      {{"Retry-After", std::to_string(wait.count())}}
+    );
   }
 
   /**
@@ -1195,6 +1207,7 @@ namespace confighttp {
         bad_request(response, request, "Could not update administrator credentials");
         return;
       }
+      login_rate_limiter.reset();
       output_tree["status"] = true;
       send_response(response, output_tree, SimpleWeb::StatusCode::success_ok, {{"Set-Cookie", admin_session.end()}});
     } catch (const std::exception &) {
@@ -1448,6 +1461,12 @@ namespace confighttp {
     }
 
     try {
+      const auto peer = net::addr_to_normalized_string(request->remote_endpoint().address());
+      if (const auto wait = login_rate_limiter.retry_after(peer); wait > 0s) {
+        send_login_backoff(response, wait);
+        return;
+      }
+
       std::stringstream ss;
       ss << request->content.rdbuf();
       nlohmann::json input_tree = nlohmann::json::parse(ss.str());
@@ -1455,7 +1474,11 @@ namespace confighttp {
       std::string password = input_tree.value("password", "");
       const auto match = http::verify_user_password(password, config::sunshine.salt, config::sunshine.password);
       if (match == http::password_match_e::invalid || config::sunshine.username.empty() || !boost::iequals(username, config::sunshine.username)) {
-        send_unauthorized(response);
+        if (const auto wait = login_rate_limiter.record_failure(peer); wait > 0s) {
+          send_login_backoff(response, wait);
+        } else {
+          send_unauthorized(response);
+        }
         return;
       }
       if (match == http::password_match_e::legacy &&
@@ -1464,6 +1487,7 @@ namespace confighttp {
         send_response(response, {{"status", false}, {"error", "Could not upgrade administrator credentials"}}, SimpleWeb::StatusCode::server_error_internal_server_error);
         return;
       }
+      login_rate_limiter.reset();
       const SimpleWeb::CaseInsensitiveMultimap headers {
         {"Set-Cookie", admin_session.start(config::sunshine.salt)},
         {"Cache-Control", "no-store"}

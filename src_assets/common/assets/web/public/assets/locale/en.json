@@ -720,6 +720,8 @@
     "create_creds_alert": "The credentials below are needed to access Soltstlan's Web UI. Keep them safe, since you will never see them again!",
     "greeting": "Welcome to Soltstlan!",
     "login": "Login",
+    "login_rate_limited": "Too many failed login attempts. Please wait and try again.",
+    "login_retry_after": "Too many failed login attempts. Try again in one second. | Too many failed login attempts. Try again in {count} seconds.",
     "welcome_success": "This page will reload soon, your browser will ask you for the new credentials",
     "login_success": "This page will reload soon."
   }
