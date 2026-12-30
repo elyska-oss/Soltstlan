@@ -153,6 +153,15 @@ namespace http {
     }
   }
 
+  std::string default_windows_credentials_file(const std::string &protected_file, const std::string &state_file) {
+    // An empty object in the new location must not reopen setup on an upgrade.
+    // An unreadable or partial record still takes precedence and fails reload.
+    if (!user_creds_exist(protected_file) && user_creds_exist(state_file)) {
+      return state_file;
+    }
+    return protected_file;
+  }
+
   int reload_user_creds(const std::string &file) {
     std::lock_guard file_lock(state_file_mutex);
     try {

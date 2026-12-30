@@ -29,7 +29,7 @@ test('Windows resolves the administrator file for startup and --creds without re
   const paths = config.slice(config.indexOf('path_f(vars, "file_state"'), config.indexOf('path_f(vars, "credentials_file"'));
   assert.match(paths, /#ifdef _WIN32\s+if \(!vars\.contains\("credentials_file"\)\)/);
   assert.ok(paths.includes('platf::appdata() / CA_DIR / "credentials.json"'));
-  assert.ok(paths.includes('fs::exists(credentials) || !http::user_creds_exist(nvhttp.file_state)'));
+  assert.ok(paths.includes('http::default_windows_credentials_file(credentials.string(), nvhttp.file_state)'));
   assert.match(config, /if \(shortcut_launch \|\| service_admin_launch\) \{\s*apply_network_security\(vars, nvhttp, stream, sunshine\)/);
   assert.ok(read('src/entry_handler.cpp').includes('http::save_user_creds(config::sunshine.credentials_file'));
 });

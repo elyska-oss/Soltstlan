@@ -1269,9 +1269,7 @@ namespace config {
 #ifdef _WIN32
     if (!vars.contains("credentials_file")) {
       const auto credentials = platf::appdata() / CA_DIR / "credentials.json";
-      if (fs::exists(credentials) || !http::user_creds_exist(nvhttp.file_state)) {
-        sunshine.credentials_file = credentials.string();
-      }
+      sunshine.credentials_file = http::default_windows_credentials_file(credentials.string(), nvhttp.file_state);
     }
 #endif
     path_f(vars, "credentials_file", sunshine.credentials_file);

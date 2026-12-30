@@ -45,6 +45,7 @@ namespace {
     static constexpr auto name = "fixture-admin";
     const std::filesystem::path directory = std::filesystem::temp_directory_path() / uuid_util::uuid_t::generate().string();
     const std::string file = (directory / "credentials.json").string();
+    const std::string state = (directory / "soltstlan_state.json").string();
     const std::string username = config::sunshine.username;
     const std::string password = config::sunshine.password;
     const std::string salt = config::sunshine.salt;
@@ -61,10 +62,39 @@ namespace {
       config::sunshine.salt = salt;
       if (created) {
         std::filesystem::remove(file);
+        std::filesystem::remove(state);
         std::filesystem::remove(directory);
       }
     }
   };
+
+  TEST_F(WebCredentials, WindowsDefaultsKeepLegacyAdminsWithoutReopeningSetup) {
+    const auto selected = [&]() {
+      return http::default_windows_credentials_file(file, state);
+    };
+    EXPECT_EQ(selected(), file);
+    std::ofstream(state) << R"({"root":{"named_devices":[]}})";
+    EXPECT_EQ(selected(), file);
+
+    std::ofstream(state) << json {
+      {"username", name},
+      {"salt", "sample-salt-1234"},
+      {"password", "5F5D894E7940B51168FB9FD5FE93DCA01C301C4E65A2BB888C719A3129E1FA1A"}
+    };
+    EXPECT_EQ(selected(), state);
+    std::ofstream(file) << "{}";
+    EXPECT_EQ(selected(), state);
+    ASSERT_EQ(http::reload_user_creds(selected()), 0);
+    EXPECT_EQ(http::verify_user_password("test-password", config::sunshine.salt, config::sunshine.password), password_match_e::legacy);
+
+    ASSERT_EQ(http::save_user_creds(file, "new-admin", "other-password"), 0);
+    EXPECT_EQ(selected(), file);
+    ASSERT_EQ(http::reload_user_creds(selected()), 0);
+    EXPECT_EQ(config::sunshine.username, "new-admin");
+    std::ofstream(file) << R"({"username":"partial"})";
+    EXPECT_EQ(selected(), file);
+    EXPECT_NE(http::reload_user_creds(selected()), 0);
+  }
 
   TEST_F(WebCredentials, SavesAndReloadsFreshSaltPreservingPairings) {
     EXPECT_FALSE(http::user_creds_exist(file));

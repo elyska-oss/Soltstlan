@@ -32,6 +32,7 @@ namespace http {
 
   password_match_e verify_user_password(const std::string &password, const std::string &salt, std::string_view stored);
   bool user_creds_exist(const std::string &file);
+  std::string default_windows_credentials_file(const std::string &protected_file, const std::string &state_file);
   int save_user_creds(
     const std::string &file,
     const std::string &username,

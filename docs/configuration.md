@@ -1817,8 +1817,8 @@ edit `sunshine.conf`. Keep these paths in directories that only trusted administ
         <td>Description</td>
         <td colspan="2">
             Stores the Web UI administrator name, password hash and salt. New Windows installations use
-            the protected credentials directory. An explicit path takes precedence. When the new file is
-            absent, upgrades keep using an existing administrator record in <code>file_state</code>.
+            the protected credentials directory. An explicit path takes precedence. If the new file
+            has no administrator record, upgrades keep using an existing record in <code>file_state</code>.
             Other platforms continue to default to <code>file_state</code>.
         </td>
     </tr>
