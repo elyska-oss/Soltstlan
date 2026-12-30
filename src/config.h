@@ -261,6 +261,7 @@ namespace config {
     bool hide_tray_controls;
     bool enable_pairing;
     bool enable_discovery;
+    bool allow_elevated_commands;
     bool envvar_compatibility_mode;
     std::string locale;
     int min_log_level;

@@ -218,6 +218,30 @@ async function submit(page, button, path) {
   await response;
 }
 
+for (const locale of ['en', 'zh']) {
+  test('Files shows local values and omits them from saves in ' + locale, async t => {
+    const paths = {
+      file_apps: 'apps-local.json', credentials_file: 'credentials/admin.json',
+      log_path: 'local.log', pkey: 'private.pem', cert: 'host.pem', file_state: 'pairing.json'
+    };
+    const settings = { ...paths, allow_elevated_commands: 'enabled', origin_web_ui_allowed: 'lan' };
+    const { page, messages, posts } = await open(t, '/config.html#files', locale, settings);
+    const files = page.locator('#files');
+    await files.getByText(messages.config.local_files_note).waitFor();
+    for (const [key, value] of Object.entries(paths)) {
+      const field = files.locator('#' + key);
+      assert.equal(await field.inputValue(), value);
+      assert.equal(await field.isEditable(), false);
+    }
+    assert.match(await files.locator('#allow_elevated_commands').innerText(), /allow_elevated_commands = enabled/);
+    await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
+    assert.equal(posts[0].body.origin_web_ui_allowed, 'lan');
+    for (const key of [...Object.keys(paths), 'allow_elevated_commands']) {
+      assert.equal(Object.hasOwn(posts[0].body, key), false);
+    }
+  });
+}
+
 test('secure defaults render in the network tab and exceptions display localized warnings', async t => {
   const {page, messages, posts} = await open(t, '/config.html#network', 'zh');
   const field = name => page.locator('#' + name);

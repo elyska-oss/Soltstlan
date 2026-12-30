@@ -243,6 +243,7 @@
               "pkey": "",
               "cert": "",
               "file_state": "",
+              "allow_elevated_commands": "disabled",
             },
           },
           {
@@ -443,17 +444,10 @@
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
 
-        // delete default values from this.config
+        // Local overrides on the Files tab may have changed since this page loaded.
         this.tabs.forEach(tab => {
           Object.keys(tab.options).forEach(optionKey => {
-            let delete_value = false
-
-            // todo: add proper type checking
-            if (JSON.stringify(config[optionKey]) === JSON.stringify(tab.options[optionKey])) {
-              delete_value = true
-            }
-
-            if (delete_value) {
+            if (tab.id === "files" || JSON.stringify(config[optionKey]) === JSON.stringify(tab.options[optionKey])) {
               delete config[optionKey]
             }
           });

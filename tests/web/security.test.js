@@ -70,6 +70,41 @@ test('login checks normalized peer backoff before doing password work and report
   }
 });
 
+test('the Web UI keeps privileged paths and command elevation local', () => {
+  const policy = read('src/config_security_policy.h');
+  const files = read('src_assets/common/assets/web/configs/tabs/Files.vue');
+  const config = read('src_assets/common/assets/web/config.html');
+  const host = read('src/config.cpp');
+  const router = read('src/confighttp.cpp');
+  const save = router.slice(router.indexOf('void saveConfig('), router.indexOf('void uploadCover('));
+  const check = save.indexOf('config::security::merge_web_config(');
+  assert.ok(check >= 0 && check < save.indexOf('file_handler::write_file('));
+  assert.ok(save.includes('config::parse_config(contents)'));
+  assert.ok(save.includes('!input.is_object()'));
+  const inputs = files.match(/<input\b[^>]*>/g);
+  assert.equal(inputs.length, 6);
+  for (const key of ['log_path', 'file_apps', 'credentials_file', 'file_state', 'pkey', 'cert']) {
+    assert.ok(policy.includes('"' + key + '"'));
+    const input = inputs.find(tag => tag.includes('id="' + key + '"'));
+    assert.match(input, /\breadonly\b/);
+    assert.doesNotMatch(input, /v-model/);
+  }
+  assert.ok(config.includes('tab.id === "files" ||'));
+  assert.ok(policy.includes('"allow_elevated_commands"'));
+  assert.ok(read('src/config.h').includes('bool allow_elevated_commands;'));
+  assert.match(host, /false,\s+\/\/ allow_elevated_commands/);
+  assert.ok(host.includes('bool_f(vars, "allow_elevated_commands", sunshine.allow_elevated_commands);'));
+  assert.ok(config.includes('"allow_elevated_commands": "disabled"'));
+  for (const path of ['docs/configuration.md', 'docs/security-hardening.md', 'docs/examples/soltstlan-lan.conf']) {
+    assert.ok(read(path).includes('allow_elevated_commands = disabled'));
+  }
+  for (const locale of ['en', 'zh']) {
+    const {config} = JSON.parse(read('src_assets/common/assets/web/public/assets/locale/' + locale + '.json'));
+    assert.ok(config.local_files_note.includes('soltstlan.conf'));
+    assert.ok(config.allow_elevated_commands);
+  }
+});
+
 test('certificate callback never waives an unknown issuer', () => {
   assert.doesNotMatch(read('src/crypto.cpp'), /case\s+X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY/);
 });

@@ -21,6 +21,7 @@
 
 // local includes
 #include "config.h"
+#include "config_security_policy.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "httpcommon.h"
@@ -587,10 +588,11 @@ namespace config {
   };
 
   sunshine_t sunshine {
-    false, // hide_tray_controls
-    true, // enable_pairing
-    true, // enable_discovery
-    false, // envvar_compatibility_mode
+    false,  // hide_tray_controls
+    true,  // enable_pairing
+    true,  // enable_discovery
+    false,  // allow_elevated_commands
+    false,  // envvar_compatibility_mode
     "en",  // locale
     2,  // min_log_level
     0,  // flags
@@ -883,7 +885,7 @@ namespace config {
       return;
     }
 
-    input = to_bool(tmp);
+    input = name == "allow_elevated_commands" ? security::explicit_opt_in(tmp) : to_bool(tmp);
   }
 
   void double_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, double &input) {
@@ -1351,6 +1353,7 @@ namespace config {
     bool_f(vars, "hide_tray_controls", sunshine.hide_tray_controls);
     bool_f(vars, "enable_pairing", sunshine.enable_pairing);
     bool_f(vars, "enable_discovery", sunshine.enable_discovery);
+    bool_f(vars, "allow_elevated_commands", sunshine.allow_elevated_commands);
     bool_f(vars, "envvar_compatibility_mode", sunshine.envvar_compatibility_mode);
     bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
     bool_f(vars, "legacy_ordering", sunshine.legacy_ordering);

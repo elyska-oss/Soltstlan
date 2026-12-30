@@ -1782,6 +1782,10 @@ Double the virtual display refresh rate while keeping the requested stream frame
 
 ## Config Files
 
+The Web UI displays the six paths below and the Windows command elevation setting as read-only.
+To change them, edit `soltstlan.conf` locally as an administrator and restart the host. On other platforms,
+edit `sunshine.conf`. Keep these paths in directories that only trusted administrators can modify.
+
 ### file_apps
 
 <table>
@@ -1927,6 +1931,16 @@ Double the virtual display refresh rate while keeping the requested stream frame
             @endcode</td>
     </tr>
 </table>
+
+### allow_elevated_commands
+
+Windows only. This local setting defaults to `disabled`. Keep it disabled unless you have reviewed
+every application, hook and server command that requests elevated privileges. Enabling it allows
+those requests to run with service privileges. Review who can edit the commands before opting in.
+
+@code{}
+allow_elevated_commands = disabled
+@endcode
 
 ## Advanced
 

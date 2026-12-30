@@ -8,6 +8,8 @@ The service runs the host as SYSTEM in the interactive session. Anyone able to c
 
 Pair only on a trusted network. Encrypted media does not hide discovery or every pairing message. Do not forward ports publicly. See the [upstream maintenance guide](upstream.md) for the source history and compatibility checks.
 
+Keep `allow_elevated_commands = disabled` in `soltstlan.conf` unless elevated execution is necessary. Review all commands and the accounts that can edit them before allowing elevation. This setting and the paths `log_path`, `file_apps`, `credentials_file`, `file_state`, `pkey` and `cert` are local-only. The Web UI preserves them when saving other settings. Integrations can omit these keys or send their unchanged values. Changing a protected value or injecting a line break or NUL into a setting returns HTTP 400 without writing the file.
+
 ## Upgrading an existing host
 
 1. Stop streaming. Back up the protected Soltstlan configuration and state securely. Keep any Apollo or Sunshine installation separate. Do not import another host's credentials, private keys, registry state or service definitions.

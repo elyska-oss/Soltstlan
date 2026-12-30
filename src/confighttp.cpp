@@ -7,13 +7,15 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <thread>
-#include <algorithm>
+#include <utility>
 
 // lib includes
 #include <boost/algorithm/string.hpp>
@@ -25,6 +27,7 @@
 
 // local includes
 #include "config.h"
+#include "config_security_policy.h"
 #include "confighttp.h"
 #include "crypto.h"
 #include "display_device.h"
@@ -1050,20 +1053,37 @@ namespace confighttp {
     std::stringstream ss;
     ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      std::stringstream config_stream;
-      nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      for (const auto &[k, v] : input_tree.items()) {
-        if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
-          continue;
-        }
-
-        // v.dump() will dump valid json, which we do not want for strings in the config right now
-        // we should migrate the config file to straight json and get rid of all this nonsense
-        config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
+      const auto input = nlohmann::json::parse(ss);
+      if (!input.is_object()) {
+        bad_request(response, request, "Expected a configuration object");
+        return;
       }
-      if (file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str()) != 0) {
+      std::map<std::string, std::string> updates;
+      for (const auto &[key, value] : input.items()) {
+        // Strings are unquoted in the config file. Lists and objects use compact JSON.
+        if (value.is_null()) {
+          updates.emplace(key, "");
+        } else {
+          updates.emplace(key, value.is_string() ? value.get<std::string>() : value.dump());
+        }
+      }
+
+      // An unreadable file must not be mistaken for a configuration with no local overrides.
+      std::ifstream file(config::sunshine.config_file);
+      std::string contents;
+      std::getline(file, contents, '\0');
+      if (!file.eof() || file.bad()) {
+        send_response(response, {{"status", false}, {"error", "Could not read configuration"}}, SimpleWeb::StatusCode::server_error_internal_server_error);
+        return;
+      }
+      file.close();
+      const auto merged = config::security::merge_web_config(config::parse_config(contents), std::move(updates));
+      if (!merged) {
+        bad_request(response, request, "Invalid configuration entry or change to a local-only setting");
+        return;
+      }
+      nlohmann::json output_tree;
+      if (file_handler::write_file(config::sunshine.config_file.c_str(), *merged) != 0) {
         BOOST_LOG(error) << "Could not write the configuration. Check available space and file permissions."sv;
         output_tree["status"] = false;
         send_response(response, output_tree, SimpleWeb::StatusCode::server_error_internal_server_error);
