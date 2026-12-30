@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.1.0-beta.1 (2026-12-29)
+## 0.1.0-beta.1 (2026-12-30)
 
 - Remove the Web UI's **Remember password** option. Opening the updated UI removes the old `soltstlan.login` entry for that browser profile and address when storage is available.
 - Add **Log out** to revoke the administrator session on the host. Mark the session cookie HttpOnly and align its lifetime with the existing 15-day server limit. Signing out leaves streams and pairings intact.
