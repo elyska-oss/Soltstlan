@@ -105,6 +105,30 @@ test('the Web UI keeps privileged paths and command elevation local', () => {
   }
 });
 
+test('quit requires a JSON request from the authenticated Web UI', () => {
+  const router = read('src/confighttp.cpp');
+  const quit = router.slice(router.indexOf('void quit('), router.indexOf('void launchApp('));
+  const check = quit.indexOf('validateContentType(response, request, "application/json")');
+  const auth = quit.indexOf('authenticate(response, request)');
+  assert.ok(check >= 0 && check < auth && auth < quit.indexOf('proc::proc.terminate()'));
+  const page = read('src_assets/common/assets/web/troubleshooting.html');
+  const request = page.slice(page.indexOf('fetch("./api/quit"')).split('.then(')[0];
+  assert.ok(request.includes("'Content-Type': 'application/json'"));
+});
+
+test('cover uploads enforce the HTTPS host, binary writes and download limits', () => {
+  const router = read('src/confighttp.cpp');
+  const upload = router.slice(router.indexOf('void uploadCover('), router.indexOf('void getLogs('));
+  const check = upload.indexOf('!url.starts_with("https://") || http::url_get_host(url) != "images.igdb.com"');
+  assert.ok(check >= 0 && check < upload.indexOf('http::download_file('));
+  assert.match(upload, /std::ofstream imgfile\(path, std::ios::binary\)/);
+  const http = read('src/httpcommon.cpp');
+  assert.ok(http.includes('CURLOPT_PROTOCOLS_STR, "http,https"'));
+  assert.ok(http.includes('CURLOPT_CONNECTTIMEOUT, 10L'));
+  assert.ok(http.includes('CURLOPT_TIMEOUT, 30L'));
+  assert.ok(http.includes('CURLOPT_MAXFILESIZE_LARGE'));
+});
+
 test('certificate callback never waives an unknown issuer', () => {
   assert.doesNotMatch(read('src/crypto.cpp'), /case\s+X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY/);
 });

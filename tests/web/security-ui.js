@@ -81,7 +81,7 @@ async function open(t, path, locale = 'en', config = {}, init) {
       if (Object.hasOwn(data, url.pathname)) return route.fulfill({ json: data[url.pathname] });
       const pathname = url.pathname === '/login' ? '/login.html' : url.pathname;
       const file = resolve(web, '.' + pathname);
-      if (file.startsWith(web + sep) && /^\/(assets\/|images\/|index\.html$|config\.html$|pin\.html$|apps\.html$|login\.html$)/.test(pathname)) {
+      if (file.startsWith(web + sep) && /^\/(assets\/|images\/|index\.html$|config\.html$|pin\.html$|apps\.html$|login\.html$|troubleshooting\.html$)/.test(pathname)) {
         return route.fulfill({ path: file });
       }
     }
@@ -92,6 +92,19 @@ async function open(t, path, locale = 'en', config = {}, init) {
   await page.locator('#app:not([v-cloak])').waitFor();
   return { page, messages, dialogs, posts, pending, video, display, commands, confirm: () => { approve = true; } };
 }
+
+test('confirmed quit sends a JSON request to the host', async t => {
+  const { page, messages, confirm } = await open(t, '/troubleshooting.html');
+  const url = origin + '/api/quit';
+  await page.route(url, route => route.abort());
+  const posted = page.waitForRequest(url);
+  confirm();
+  await page.getByRole('button', { name: messages.troubleshooting.quit_apollo, exact: true }).click();
+  const request = await posted;
+  assert.equal(request.method(), 'POST');
+  assert.equal(request.headers()['content-type'], 'application/json');
+  assert.deepEqual(request.postDataJSON(), {});
+});
 
 test('login removes only legacy credentials and never saves credentials on submit', async t => {
   const { page } = await open(t, '/login?redir=./config.html#network', 'en', {}, () => {

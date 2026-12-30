@@ -3,7 +3,10 @@
  * @brief Definitions for common HTTP.
  */
 // standard includes
+#include <algorithm>
 #include <array>
+#include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -226,42 +229,74 @@ namespace http {
     return 0;
   }
 
+  static constexpr std::size_t max_download_size = 20 * 1024 * 1024;
+
+  // Also enforce the limit on chunked responses with older libcurl versions.
+  static std::size_t receive_download(char *data, std::size_t size, std::size_t count, void *context) {
+    auto &contents = *static_cast<std::string *>(context);
+    if (size == 0 || count > (max_download_size - contents.size()) / size) {
+      return 0;
+    }
+    try {
+      contents.append(data, size * count);
+      return size * count;
+    } catch (const std::exception &) {
+      return 0;
+    }
+  }
+
   bool download_file(const std::string &url, const std::string &file, long ssl_version) {
-    // sonar complains about weak ssl and tls versions; however sonar cannot detect the fix
-    CURL *curl = curl_easy_init();  // NOSONAR
+    util::safe_ptr<CURL, curl_easy_cleanup> curl {curl_easy_init()};
     if (!curl) {
       BOOST_LOG(error) << "Couldn't create CURL instance";
       return false;
     }
 
-    if (std::string file_dir = file_handler::get_parent_directory(file); !file_handler::make_directory(file_dir)) {
-      BOOST_LOG(error) << "Could not create download directory"sv;
-      curl_easy_cleanup(curl);
-      return false;
-    }
-
-    FILE *fp = fopen(file.c_str(), "wb");
-    if (!fp) {
-      BOOST_LOG(error) << "Could not open the download destination"sv;
-      curl_easy_cleanup(curl);
-      return false;
-    }
-
-    curl_easy_setopt(curl, CURLOPT_SSLVERSION, ssl_version);  // NOSONAR
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fwrite);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
-    curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
-#ifdef _WIN32
-    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+    std::string contents;
+    const auto set_option = [&](CURLoption option, auto value) {
+      return curl_easy_setopt(curl.get(), option, value) == CURLE_OK;
+    };
+    if (url.contains('\0') ||
+#if LIBCURL_VERSION_NUM >= 0x075500
+        !set_option(CURLOPT_PROTOCOLS_STR, "http,https") ||
+#else
+        !set_option(CURLOPT_PROTOCOLS, static_cast<long>(CURLPROTO_HTTP | CURLPROTO_HTTPS)) ||
 #endif
-    CURLcode result = curl_easy_perform(curl);
+#ifdef _WIN32
+        !set_option(CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA)) ||
+#endif
+        !set_option(CURLOPT_SSLVERSION, std::max<long>(ssl_version, CURL_SSLVERSION_TLSv1_2)) ||
+        !set_option(CURLOPT_CONNECTTIMEOUT, 10L) ||
+        !set_option(CURLOPT_TIMEOUT, 30L) ||
+        !set_option(CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(max_download_size)) ||
+        !set_option(CURLOPT_FAILONERROR, 1L) ||
+        !set_option(CURLOPT_URL, url.c_str()) ||
+        !set_option(CURLOPT_WRITEFUNCTION, receive_download) ||
+        !set_option(CURLOPT_WRITEDATA, &contents)) {
+      BOOST_LOG(error) << "Could not configure the download"sv;
+      return false;
+    }
+
+    const auto result = curl_easy_perform(curl.get());
     if (result != CURLE_OK) {
       BOOST_LOG(error) << "Download failed with curl code "sv << result;
+      return false;
     }
-    curl_easy_cleanup(curl);
-    fclose(fp);
-    return result == CURLE_OK;
+
+    // Open the destination only after a successful, bounded transfer.
+    const auto directory = file_handler::get_parent_directory(file);
+    if (!directory.empty() && !file_handler::make_directory(directory)) {
+      BOOST_LOG(error) << "Could not create download directory"sv;
+      return false;
+    }
+    std::ofstream out(file, std::ios::binary);
+    out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    out.close();
+    if (!out) {
+      BOOST_LOG(error) << "Could not write the download destination"sv;
+      return false;
+    }
+    return true;
   }
 
   std::string url_escape(const std::string &url) {
@@ -272,16 +307,17 @@ namespace http {
   }
 
   std::string url_get_host(const std::string &url) {
-    CURLU *curlu = curl_url();
-    curl_url_set(curlu, CURLUPART_URL, url.c_str(), static_cast<unsigned int>(url.length()));
-    char *host;
-    if (curl_url_get(curlu, CURLUPART_HOST, &host, 0) != CURLUE_OK) {
-      curl_url_cleanup(curlu);
-      return "";
+    util::safe_ptr<CURLU, curl_url_cleanup> curlu {curl_url()};
+    if (!curlu || url.contains('\0') || curl_url_set(curlu.get(), CURLUPART_URL, url.c_str(), CURLU_DISALLOW_USER) != CURLUE_OK) {
+      return {};
     }
-    std::string result(host);
-    curl_free(host);
-    curl_url_cleanup(curlu);
-    return result;
+    char *host = nullptr;
+    if (curl_url_get(curlu.get(), CURLUPART_HOST, &host, 0) != CURLUE_OK) {
+      return {};
+    }
+    auto cleanup = util::fail_guard([host]() {
+      curl_free(host);
+    });
+    return host;
   }
 }  // namespace http

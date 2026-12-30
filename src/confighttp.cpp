@@ -1124,8 +1124,8 @@ namespace confighttp {
       file_handler::make_directory(coverdir);
       std::string path = coverdir + http::url_escape(key) + ".png";
       if (!url.empty()) {
-        if (http::url_get_host(url) != "images.igdb.com") {
-          bad_request(response, request, "Only images.igdb.com is allowed");
+        if (!url.starts_with("https://") || http::url_get_host(url) != "images.igdb.com") {
+          bad_request(response, request, "Only HTTPS downloads from images.igdb.com are allowed");
           return;
         }
         if (!http::download_file(url, path)) {
@@ -1134,8 +1134,13 @@ namespace confighttp {
         }
       } else {
         auto data = SimpleWeb::Crypto::Base64::decode(input_tree.value("data", ""));
-        std::ofstream imgfile(path);
-        imgfile.write(data.data(), static_cast<int>(data.size()));
+        std::ofstream imgfile(path, std::ios::binary);
+        imgfile.write(data.data(), static_cast<std::streamsize>(data.size()));
+        imgfile.close();
+        if (!imgfile) {
+          bad_request(response, request, "Could not write cover");
+          return;
+        }
       }
       output_tree["status"] = true;
       output_tree["path"] = path;
@@ -1355,7 +1360,7 @@ namespace confighttp {
    * On Windows, if running in a service, a special shutdown code is returned.
    */
   void quit(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
       return;
     }
 

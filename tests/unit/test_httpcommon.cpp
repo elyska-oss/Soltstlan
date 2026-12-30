@@ -130,9 +130,48 @@ INSTANTIATE_TEST_SUITE_P(
   testing::Values(
     std::make_tuple("https://images.igdb.com/example.txt", "images.igdb.com"),
     std::make_tuple("http://localhost:8080", "localhost"),
+    std::make_tuple("https://images.igdb.com.example.org/", "images.igdb.com.example.org"),
+    std::make_tuple("https://user@images.igdb.com/", ""),
+    std::make_tuple(std::string("https://images.igdb.com/") + '\0' + "ignored", ""),
     std::make_tuple("nonsense!!}{::", "")
   )
 );
+
+namespace {
+  class DownloadSecurity: public testing::Test {
+  protected:
+    const std::string destination = (std::filesystem::temp_directory_path() / uuid_util::uuid_t::generate().string()).string();
+
+    void SetUp() override {
+      ASSERT_EQ(file_handler::write_file(destination.c_str(), "original"), 0);
+    }
+
+    void TearDown() override {
+      std::filesystem::remove(destination);
+    }
+  };
+
+  TEST_F(DownloadSecurity, DisallowsFileUrls) {
+    const auto path = std::filesystem::path(destination).generic_string();
+    const auto url = (path.starts_with('/') ? "file://" : "file:///") + path;
+    EXPECT_FALSE(http::download_file(url, destination));
+    EXPECT_EQ(file_handler::read_file(destination.c_str()), "original");
+  }
+
+  TEST_F(DownloadSecurity, RejectsErrorsAndOversizeResponsesBeforeReplacingFile) {
+    const auto *fixture = std::getenv("SOLTSTLAN_TEST_HTTP");
+    if (!fixture) {
+      GTEST_SKIP() << "Requires the loopback server in tests/web/run-with-http.js";
+    }
+    const std::string base = fixture;
+    for (const auto *path : {"/missing", "/too-large", "/too-large-chunked"}) {
+      EXPECT_FALSE(http::download_file(base + path, destination)) << path;
+      EXPECT_EQ(file_handler::read_file(destination.c_str()), "original") << path;
+    }
+    ASSERT_TRUE(http::download_file(base + "/at-limit", destination));
+    EXPECT_EQ(std::filesystem::file_size(destination), 20U * 1024 * 1024);
+  }
+}  // namespace
 
 struct DownloadFileTest: testing::TestWithParam<std::tuple<std::string, std::string>> {};
 
