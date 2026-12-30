@@ -5,6 +5,8 @@
 #pragma once
 
 #include <mutex>
+#include <string>
+#include <string_view>
 
 // lib includes
 #include <curl/curl.h>
@@ -15,12 +17,21 @@
 #include "uuid.h"
 
 namespace http {
-  // Pairings and administrator credentials share one JSON file by default.
+  // Pairings and administrator credentials can share one JSON file.
   // Keep each read-modify-write operation together across the two servers.
   inline std::mutex state_file_mutex;
 
   int init();
   int create_creds(const std::string &pkey, const std::string &cert);
+
+  enum class password_match_e {
+    invalid,
+    legacy,
+    current
+  };
+
+  password_match_e verify_user_password(const std::string &password, const std::string &salt, std::string_view stored);
+  bool user_creds_exist(const std::string &file);
   int save_user_creds(
     const std::string &file,
     const std::string &username,

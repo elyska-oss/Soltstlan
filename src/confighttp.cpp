@@ -13,7 +13,6 @@
 #include <set>
 #include <sstream>
 #include <thread>
-#include <numeric>
 #include <algorithm>
 
 // lib includes
@@ -1160,10 +1159,10 @@ namespace confighttp {
    * @api_examples{/api/password| POST| {"currentUsername":"admin","currentPassword":"admin","newUsername":"admin","newPassword":"admin","confirmNewPassword":"admin"}}
    */
   void savePassword(resp_https_t response, req_https_t request) {
-    if ((!config::sunshine.username.empty() && !authenticate(response, request)) || !validateContentType(response, request, "application/json"))
+    if ((!config::sunshine.username.empty() && !authenticate(response, request)) || !validateContentType(response, request, "application/json")) {
       return;
+    }
     print_req(request);
-    std::vector<std::string> errors;
     std::stringstream ss;
     ss << request->content.rdbuf();
     try {
@@ -1174,36 +1173,29 @@ namespace confighttp {
       std::string password = input_tree.value("currentPassword", "");
       std::string newPassword = input_tree.value("newPassword", "");
       std::string confirmPassword = input_tree.value("confirmNewPassword", "");
-      if (newUsername.empty())
-        newUsername = username;
       if (newUsername.empty()) {
-        errors.push_back("Invalid Username");
-      } else {
-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-        if (config::sunshine.username.empty() ||
-            (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
-          if (newPassword.empty() || newPassword != confirmPassword)
-            errors.push_back("Password Mismatch");
-          else {
-            if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) ||
-                http::reload_user_creds(config::sunshine.credentials_file)) {
-              bad_request(response, request, "Could not update administrator credentials");
-              return;
-            }
-            output_tree["status"] = true;
-          }
-        } else {
-          errors.push_back("Invalid Current Credentials");
-        }
+        newUsername = username;
       }
-      if (!errors.empty()) {
-        std::string error = std::accumulate(errors.begin(), errors.end(), std::string(),
-                                              [](const std::string &a, const std::string &b) {
-                                                return a.empty() ? b : a + ", " + b;
-                                              });
-        bad_request(response, request, error);
+      if (newUsername.empty()) {
+        bad_request(response, request, "Invalid Username");
         return;
       }
+      if (!config::sunshine.username.empty() &&
+          (http::verify_user_password(password, config::sunshine.salt, config::sunshine.password) == http::password_match_e::invalid ||
+           !boost::iequals(username, config::sunshine.username))) {
+        bad_request(response, request, "Invalid Current Credentials");
+        return;
+      }
+      if (newPassword.empty() || newPassword != confirmPassword) {
+        bad_request(response, request, "Password Mismatch");
+        return;
+      }
+      if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) ||
+          http::reload_user_creds(config::sunshine.credentials_file)) {
+        bad_request(response, request, "Could not update administrator credentials");
+        return;
+      }
+      output_tree["status"] = true;
       send_response(response, output_tree, SimpleWeb::StatusCode::success_ok, {{"Set-Cookie", admin_session.end()}});
     } catch (const std::exception &) {
       request_failed(response, request, "Could not update administrator credentials");
@@ -1455,30 +1447,33 @@ namespace confighttp {
       return;
     }
 
-    auto fg = util::fail_guard([&]{
-      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
-    });
-
     try {
       std::stringstream ss;
       ss << request->content.rdbuf();
       nlohmann::json input_tree = nlohmann::json::parse(ss.str());
       std::string username = input_tree.value("username", "");
       std::string password = input_tree.value("password", "");
-      std::string hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-      if (!boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password)
+      const auto match = http::verify_user_password(password, config::sunshine.salt, config::sunshine.password);
+      if (match == http::password_match_e::invalid || config::sunshine.username.empty() || !boost::iequals(username, config::sunshine.username)) {
+        send_unauthorized(response);
         return;
+      }
+      if (match == http::password_match_e::legacy &&
+          (http::save_user_creds(config::sunshine.credentials_file, config::sunshine.username, password) ||
+           http::reload_user_creds(config::sunshine.credentials_file))) {
+        send_response(response, {{"status", false}, {"error", "Could not upgrade administrator credentials"}}, SimpleWeb::StatusCode::server_error_internal_server_error);
+        return;
+      }
       const SimpleWeb::CaseInsensitiveMultimap headers {
         {"Set-Cookie", admin_session.start(config::sunshine.salt)},
         {"Cache-Control", "no-store"}
       };
       response->write(headers);
-      fg.disable();
+    } catch (const nlohmann::json::exception &) {
+      bad_request(response, request, "Invalid login request");
     } catch (const std::exception &) {
       BOOST_LOG(warning) << "Failed to process Web UI login"sv;
       response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
-      fg.disable();
-      return;
     }
   }
 

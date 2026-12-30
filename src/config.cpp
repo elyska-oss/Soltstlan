@@ -23,12 +23,13 @@
 #include "config.h"
 #include "entry_handler.h"
 #include "file_handler.h"
+#include "httpcommon.h"
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
-#include "video.h"
 #include "utility.h"
+#include "video.h"
 
 #ifdef _WIN32
   #include <shellapi.h>
@@ -1261,9 +1262,17 @@ namespace config {
     path_f(vars, "log_path", config::sunshine.log_file);
     path_f(vars, "file_state", nvhttp.file_state);
 
-    // Must be run after "file_state"
-    config::sunshine.credentials_file = config::nvhttp.file_state;
-    path_f(vars, "credentials_file", config::sunshine.credentials_file);
+    // Resolve this before dispatching --creds, which runs without http::init().
+    sunshine.credentials_file = nvhttp.file_state;
+#ifdef _WIN32
+    if (!vars.contains("credentials_file")) {
+      const auto credentials = platf::appdata() / CA_DIR / "credentials.json";
+      if (fs::exists(credentials) || !http::user_creds_exist(nvhttp.file_state)) {
+        sunshine.credentials_file = credentials.string();
+      }
+    }
+#endif
+    path_f(vars, "credentials_file", sunshine.credentials_file);
 
     string_f(vars, "external_ip", nvhttp.external_ip);
     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
@@ -1496,10 +1505,15 @@ namespace config {
         vars.insert_or_assign(std::move(name), std::move(value));
       }
 
-      // Apply the config. Note: This will try to create any paths
-      // referenced in the config, so we may receive exceptions if
-      // the path is incorrect or inaccessible.
-      apply_config(std::move(vars));
+#ifdef _WIN32
+      // The unelevated shortcut needs the port without probing private files.
+      if (shortcut_launch || service_admin_launch) {
+        apply_network_security(vars, nvhttp, stream, sunshine);
+      } else
+#endif
+      {
+        apply_config(std::move(vars));
+      }
       config_loaded = true;
     } catch (const std::filesystem::filesystem_error &err) {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.code().message();

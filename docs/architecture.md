@@ -36,8 +36,8 @@ flowchart LR
 | --- | --- |
 | `soltstlan-config/soltstlan.conf` | Host settings, including any configured commands |
 | `soltstlan-config/apps.json` | App definitions initially copied from Windows assets |
-| `soltstlan-config/soltstlan_state.json` | Host identity, paired clients and default administrator credential state |
-| `soltstlan-config/credentials/` | Host certificate and private key |
+| `soltstlan-config/soltstlan_state.json` | Host identity, paired clients and administrator credentials on legacy installations |
+| `soltstlan-config/credentials/` | Host certificate, private key and, on new Windows installations, `credentials.json` for the administrator |
 | `soltstlan-config/soltstlan.log` | Host log |
 | `soltstlan-config/physical-display.json` | TV and dummy plug binding, recovery settings and local lock |
 | `soltstlan-config/display_device.state` | Display restoration data |

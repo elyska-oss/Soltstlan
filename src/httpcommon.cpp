@@ -2,22 +2,19 @@
  * @file src/httpcommon.cpp
  * @brief Definitions for common HTTP.
  */
-#define BOOST_BIND_GLOBAL_PLACEHOLDERS
-
 // standard includes
+#include <array>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <utility>
 
 // lib includes
-#include <boost/asio/ssl/context.hpp>
-#include <boost/asio/ssl/context_base.hpp>
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/property_tree/ptree.hpp>
-#include <boost/property_tree/xml_parser.hpp>
 #include <curl/curl.h>
-#include <Simple-Web-Server/server_http.hpp>
-#include <Simple-Web-Server/server_https.hpp>
+#include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 
 // local includes
 #include "config.h"
@@ -26,19 +23,12 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
-#include "nvhttp.h"
-#include "platform/common.h"
-#include "process.h"
-#include "rtsp.h"
 #include "utility.h"
+#include "web_auth_policy.h"
 
 namespace http {
   using namespace std::literals;
   namespace fs = std::filesystem;
-  namespace pt = boost::property_tree;
-
-  int reload_user_creds(const std::string &file);
-  bool user_creds_exist(const std::string &file);
 
   std::string unique_id;
   uuid_util::uuid_t uuid;
@@ -61,16 +51,62 @@ namespace http {
       return -1;
     }
     if (!user_creds_exist(config::sunshine.credentials_file)) {
-      BOOST_LOG(info) << "Open the Web UI to set your new username and password and getting started";
+      BOOST_LOG(info) << "Open the Web UI to set your administrator username and password"sv;
     } else if (reload_user_creds(config::sunshine.credentials_file)) {
       return -1;
     }
     return 0;
   }
 
-  int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
-    std::lock_guard file_lock(state_file_mutex);
+  static std::optional<web_auth::derived_key_t> derive_password_key(const std::string &password, const std::string &salt, int iterations) {
+    web_auth::derived_key_t key;
+    if (!std::in_range<int>(password.size()) || !std::in_range<int>(salt.size()) ||
+        PKCS5_PBKDF2_HMAC(
+          password.data(),
+          static_cast<int>(password.size()),
+          reinterpret_cast<const unsigned char *>(salt.data()),
+          static_cast<int>(salt.size()),
+          iterations,
+          EVP_sha256(),
+          static_cast<int>(key.size()),
+          key.data()
+        ) != 1) {
+      return std::nullopt;
+    }
+    return key;
+  }
+
+  password_match_e verify_user_password(const std::string &password, const std::string &salt, std::string_view stored) {
+    const auto hash = web_auth::parse_password_hash(stored);
+    if (!hash || salt.empty()) {
+      return password_match_e::invalid;
+    }
+    if (hash->iterations == 0) {
+      const auto legacy = util::hex(crypto::hash(password + salt)).to_string();
+      return web_auth::constant_time_equal(legacy, hash->digest, CRYPTO_memcmp) ? password_match_e::legacy : password_match_e::invalid;
+    }
+    const auto key = derive_password_key(password, salt, hash->iterations);
+    if (!key || !web_auth::constant_time_equal(web_auth::lowercase_hex(*key), hash->digest, CRYPTO_memcmp)) {
+      return password_match_e::invalid;
+    }
+    return password_match_e::current;
+  }
+
+  int save_user_creds(const std::string &file, const std::string &username, const std::string &password, [[maybe_unused]] bool run_our_mouth) {
     try {
+      std::array<unsigned char, 16> random_salt;
+      if (username.empty() || password.empty() || RAND_bytes(random_salt.data(), static_cast<int>(random_salt.size())) != 1) {
+        return -1;
+      }
+      const auto salt = web_auth::lowercase_hex(random_salt);
+      const auto key = derive_password_key(password, salt, web_auth::pbkdf2_iterations);
+      if (!key) {
+        BOOST_LOG(error) << "Could not derive the administrator password hash"sv;
+        return -1;
+      }
+
+      // Pairing changes need the lock only while reading and updating shared state.
+      std::lock_guard file_lock(state_file_mutex);
       auto outputTree = nlohmann::json::object();
       if (fs::exists(file)) {
         std::ifstream in(file);
@@ -81,10 +117,9 @@ namespace http {
         }
       }
 
-      auto salt = crypto::rand_alphabet(16);
       outputTree["username"] = username;
       outputTree["salt"] = salt;
-      outputTree["password"] = util::hex(crypto::hash(password + salt)).to_string();
+      outputTree["password"] = web_auth::format_password_hash(*key);
       const auto serialized = outputTree.dump(4);
       std::ofstream out;
       out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -102,31 +137,33 @@ namespace http {
 
   bool user_creds_exist(const std::string &file) {
     std::lock_guard file_lock(state_file_mutex);
-    if (!fs::exists(file)) {
-      return false;
-    }
-
-    pt::ptree inputTree;
     try {
-      pt::read_json(file, inputTree);
-      return inputTree.find("username") != inputTree.not_found() &&
-             inputTree.find("password") != inputTree.not_found() &&
-             inputTree.find("salt") != inputTree.not_found();
+      if (!fs::exists(file)) {
+        return false;
+      }
+      const auto state = nlohmann::json::parse(std::ifstream(file));
+      // Partial or unreadable credentials must fail reload, never reopen initial setup.
+      return !state.is_object() || state.contains("username") || state.contains("password") || state.contains("salt");
     } catch (const std::exception &) {
       BOOST_LOG(error) << "Could not validate administrator credential state"sv;
+      return true;
     }
-
-    return false;
   }
 
   int reload_user_creds(const std::string &file) {
     std::lock_guard file_lock(state_file_mutex);
-    pt::ptree inputTree;
     try {
-      pt::read_json(file, inputTree);
-      config::sunshine.username = inputTree.get<std::string>("username");
-      config::sunshine.password = inputTree.get<std::string>("password");
-      config::sunshine.salt = inputTree.get<std::string>("salt");
+      const auto state = nlohmann::json::parse(std::ifstream(file));
+      auto username = state.at("username").get<std::string>();
+      auto password = state.at("password").get<std::string>();
+      auto salt = state.at("salt").get<std::string>();
+      if (username.empty() || salt.empty() || !web_auth::parse_password_hash(password)) {
+        BOOST_LOG(error) << "Invalid administrator credential state"sv;
+        return -1;
+      }
+      config::sunshine.username = std::move(username);
+      config::sunshine.password = std::move(password);
+      config::sunshine.salt = std::move(salt);
     } catch (const std::exception &) {
       BOOST_LOG(error) << "Could not load administrator credential state"sv;
       return -1;

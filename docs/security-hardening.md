@@ -29,6 +29,12 @@ The Web UI only requests a restart after the host confirms a successful configur
 
 ## Administrator privacy
 
+On a fresh Windows installation, the installer grants only SYSTEM and Administrators full access to the new `soltstlan-config\credentials` directory and its contents. The host saves the administrator record in `credentials\credentials.json` there. The Start menu shortcut reads the port from `soltstlan.conf` without accessing private keys. Keep the configuration readable by shortcut users and restrict write access to administrators.
+
+Upgrades preserve existing directory permissions. Review them and any custom `credentials_file` path. When no path is configured and the separate file is absent, the host continues to use an administrator record in `file_state` (normally `soltstlan_state.json`). A file with only pairing data does not select this legacy location. Protect any shared state file as carefully as the private key. The Web UI and `--creds` use the same location.
+
+The host stores a salted PBKDF2-HMAC-SHA256 hash with 600,000 iterations. The first successful login with a legacy SHA-256 record upgrades it in place before starting a session. If the update fails, check file permissions and free space before retrying. A password change also generates a new salt.
+
 Use a unique administrator password and a password manager. The Web UI no longer saves passwords in browser storage. On each page load it removes the old `soltstlan.login` entry without reading it. This only reaches the current browser profile and origin when storage is available. Visit the updated UI at each address previously used, including different hostnames and ports, or clear the corresponding site data manually. Review saved logins in the browser separately. Change any password that might have been exposed.
 
 Choose **Log out** before leaving a shared computer. This revokes the administrator session on the host and expires its cookie. A new login, password change or host restart also invalidates the previous session. The maximum lifetime is 15 days. Closing a tab does not end the session. Paired clients and active streams are independent of administrator login.

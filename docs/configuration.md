@@ -1812,19 +1812,22 @@ Double the virtual display refresh rate while keeping the requested stream frame
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The file where user credentials for the UI are stored.
+            Stores the Web UI administrator name, password hash and salt. New Windows installations use
+            the protected credentials directory. An explicit path takes precedence. When the new file is
+            absent, upgrades keep using an existing administrator record in <code>file_state</code>.
+            Other platforms continue to default to <code>file_state</code>.
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            soltstlan_state.json
+            credentials/credentials.json
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            credentials_file = soltstlan_state.json
+            credentials_file = credentials/credentials.json
             @endcode</td>
     </tr>
 </table>

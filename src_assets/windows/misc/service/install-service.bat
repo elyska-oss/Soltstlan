@@ -8,7 +8,11 @@ set "CREDENTIALS=%ROOT_DIR%\soltstlan-config\credentials"
 rem Prepare only our own new credentials folder. Leave existing keys and ACLs intact.
 if not exist "%CREDENTIALS%\" (
     mkdir "%CREDENTIALS%" || exit /b 1
-    icacls "%CREDENTIALS%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" "*S-1-5-32-544:(OI)(CI)(F)" "*S-1-5-32-545:(R)" || exit /b 1
+    icacls "%CREDENTIALS%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" "*S-1-5-32-544:(OI)(CI)(F)" || (
+        rem Do not treat a failed first attempt as an already protected folder on retry.
+        rmdir "%CREDENTIALS%"
+        exit /b 1
+    )
 )
 
 sc qc %SERVICE_NAME% >nul 2>&1

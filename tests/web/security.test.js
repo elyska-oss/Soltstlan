@@ -15,6 +15,40 @@ test('SCM create and upgrade store a quoted Soltstlan executable', () => {
   }
 });
 
+test('new Windows credential directories grant access only to SYSTEM and Administrators', () => {
+  const script = read('src_assets/windows/misc/service/install-service.bat');
+  assert.ok(script.includes(String.raw`set "CREDENTIALS=%ROOT_DIR%\soltstlan-config\credentials"`));
+  const acl = script.split(/\r?\n/).filter(line => /^\s*icacls\s/i.test(line));
+  assert.equal(acl.length, 1);
+  assert.match(acl[0], /^\s*icacls "%CREDENTIALS%" \/inheritance:r \/grant:r "\*S-1-5-18:\(OI\)\(CI\)\(F\)" "\*S-1-5-32-544:\(OI\)\(CI\)\(F\)" \|\|/);
+  assert.doesNotMatch(script, /S-1-5-32-545/);
+});
+
+test('Windows resolves the administrator file for startup and --creds without requiring shortcut access', () => {
+  const config = read('src/config.cpp');
+  const paths = config.slice(config.indexOf('path_f(vars, "file_state"'), config.indexOf('path_f(vars, "credentials_file"'));
+  assert.match(paths, /#ifdef _WIN32\s+if \(!vars\.contains\("credentials_file"\)\)/);
+  assert.ok(paths.includes('platf::appdata() / CA_DIR / "credentials.json"'));
+  assert.ok(paths.includes('fs::exists(credentials) || !http::user_creds_exist(nvhttp.file_state)'));
+  assert.match(config, /if \(shortcut_launch \|\| service_admin_launch\) \{\s*apply_network_security\(vars, nvhttp, stream, sunshine\)/);
+  assert.ok(read('src/entry_handler.cpp').includes('http::save_user_creds(config::sunshine.credentials_file'));
+});
+
+test('password changes and logins share verification and upgrade before issuing a session', () => {
+  const router = read('src/confighttp.cpp');
+  const login = router.slice(router.indexOf('void login('), router.indexOf('void logout('));
+  const change = router.slice(router.indexOf('void savePassword('), router.indexOf('void getOTP('));
+  for (const handler of [login, change]) {
+    const verify = handler.indexOf('http::verify_user_password(');
+    const save = handler.indexOf('http::save_user_creds(');
+    const reload = handler.indexOf('http::reload_user_creds(');
+    assert.ok(verify >= 0 && verify < save && save < reload);
+    assert.doesNotMatch(handler, /crypto::hash\(/);
+  }
+  assert.ok(login.includes('match == http::password_match_e::legacy'));
+  assert.ok(login.indexOf('admin_session.start(config::sunshine.salt)') > login.indexOf('http::reload_user_creds('));
+});
+
 test('certificate callback never waives an unknown issuer', () => {
   assert.doesNotMatch(read('src/crypto.cpp'), /case\s+X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY/);
 });
