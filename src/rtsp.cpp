@@ -10,10 +10,16 @@ extern "C" {
 }
 
 // standard includes
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <format>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -26,9 +32,10 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
-#include "physical_display.h"
 #include "network.h"
+#include "physical_display.h"
 #include "rtsp.h"
+#include "rtsp_validation.h"
 #include "stream.h"
 #include "sync.h"
 #include "video.h"
@@ -58,11 +65,11 @@ namespace rtsp_stream {
       return (uint8_t *) (this + 1);
     }
 
-    std::uint32_t payload_length() {
+    std::uint32_t payload_length() const {
       return util::endian::big<std::uint32_t>(typeAndLength) & ~ENCRYPTED_MESSAGE_TYPE_BIT;
     }
 
-    bool is_encrypted() {
+    bool is_encrypted() const {
       return !!(util::endian::big<std::uint32_t>(typeAndLength) & ENCRYPTED_MESSAGE_TYPE_BIT);
     }
 
@@ -94,11 +101,16 @@ namespace rtsp_stream {
         sock {io_context} {
     }
 
+    std::size_t remaining_capacity() const {
+      return msg_buf.size() - static_cast<std::size_t>(begin - msg_buf.data());
+    }
+
     /**
      * @brief Queue an asynchronous read to begin the next message.
      */
     void read() {
-      if (begin == std::end(msg_buf) || (session->rtsp_cipher && begin + sizeof(encrypted_rtsp_header_t) >= std::end(msg_buf))) {
+      const auto remaining = remaining_capacity();
+      if (remaining == 0 || (session->rtsp_cipher && sizeof(encrypted_rtsp_header_t) >= remaining)) {
         BOOST_LOG(error) << "RTSP: read(): Exceeded maximum rtsp packet size: "sv << msg_buf.size();
 
         respond(sock, *session, nullptr, 400, "BAD REQUEST", 0, {});
@@ -110,11 +122,11 @@ namespace rtsp_stream {
       }
 
       if (session->rtsp_cipher) {
-        // For encrypted RTSP, we will read the the entire header first
+        // Read the entire encrypted header first.
         boost::asio::async_read(sock, boost::asio::buffer(begin, sizeof(encrypted_rtsp_header_t)), boost::bind(&socket_t::handle_read_encrypted_header, shared_from_this(), boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred));
       } else {
         sock.async_read_some(
-          boost::asio::buffer(begin, (std::size_t) (std::end(msg_buf) - begin)),
+          boost::asio::buffer(begin, remaining),
           boost::bind(
             &socket_t::handle_read_plaintext,
             shared_from_this(),
@@ -143,25 +155,24 @@ namespace rtsp_stream {
         }
       });
 
-      if (ec || bytes < sizeof(encrypted_rtsp_header_t)) {
+      if (ec || bytes != sizeof(encrypted_rtsp_header_t)) {
         BOOST_LOG(error) << "RTSP: handle_read_encrypted_header(): Couldn't read from tcp socket: "sv << ec.message();
 
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
         return;
       }
 
-      auto header = (encrypted_rtsp_header_t *) socket->begin;
-      if (!header->is_encrypted()) {
+      encrypted_rtsp_header_t header;
+      std::memcpy(&header, socket->begin, sizeof(header));
+      if (!header.is_encrypted()) {
         BOOST_LOG(error) << "RTSP: handle_read_encrypted_header(): Rejecting unencrypted RTSP message"sv;
 
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
         return;
       }
 
-      auto payload_length = header->payload_length();
-
-      // Check if we have enough space to read this message
-      if (socket->begin + sizeof(*header) + payload_length >= std::end(socket->msg_buf)) {
+      const auto payload_length = header.payload_length();
+      if (!encrypted_rtsp_payload_fits(sizeof(header), payload_length, socket->remaining_capacity())) {
         BOOST_LOG(error) << "RTSP: handle_read_encrypted_header(): Exceeded maximum rtsp packet size: "sv << socket->msg_buf.size();
 
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
@@ -170,17 +181,21 @@ namespace rtsp_stream {
 
       sock_close.disable();
 
-      // Read the remainder of the header and full encrypted payload
-      boost::asio::async_read(socket->sock, boost::asio::buffer(socket->begin + bytes, payload_length), boost::bind(&socket_t::handle_read_encrypted_message, socket->shared_from_this(), boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred));
+      boost::asio::async_read(
+        socket->sock,
+        boost::asio::buffer(socket->begin + sizeof(header), payload_length),
+        boost::bind(&socket_t::handle_read_encrypted_message, socket, header, boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred)
+      );
     }
 
     /**
      * @brief Handle the final read of the content of an encrypted message.
      * @param socket The socket the message was received on.
+     * @param header The validated header for this message.
      * @param ec The error code of the read operation.
      * @param bytes The number of bytes read.
      */
-    static void handle_read_encrypted_message(std::shared_ptr<socket_t> &socket, const boost::system::error_code &ec, std::size_t bytes) {
+    static void handle_read_encrypted_message(std::shared_ptr<socket_t> &socket, const encrypted_rtsp_header_t &header, const boost::system::error_code &ec, std::size_t bytes) {
       BOOST_LOG(debug) << "handle_read_encrypted(): Handle read of size: "sv << bytes << " bytes"sv;
 
       auto sock_close = util::fail_guard([&socket]() {
@@ -192,11 +207,7 @@ namespace rtsp_stream {
         }
       });
 
-      auto header = (encrypted_rtsp_header_t *) socket->begin;
-      auto payload_length = header->payload_length();
-      auto seq = util::endian::big<std::uint32_t>(header->sequenceNumber);
-
-      if (ec || bytes < payload_length) {
+      if (ec || bytes != header.payload_length()) {
         BOOST_LOG(error) << "RTSP: handle_read_encrypted(): Couldn't read from tcp socket: "sv << ec.message();
 
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
@@ -212,12 +223,15 @@ namespace rtsp_stream {
       // The sequence number is 32 bits long which allows for 2^32 RTSP messages to be
       // received from each client before the IV repeats.
       crypto::aes_t iv(12);
-      std::copy_n((uint8_t *) &seq, sizeof(seq), std::begin(iv));
+      // The sequence is big-endian on the wire and little-endian in the IV.
+      const auto seq = std::byteswap(header.sequenceNumber);
+      std::memcpy(iv.data(), &seq, sizeof(seq));
       iv[10] = 'C';  // Client originated
       iv[11] = 'R';  // RTSP
 
       std::vector<uint8_t> plaintext;
-      if (socket->session->rtsp_cipher->decrypt(std::string_view {(const char *) header->tag, sizeof(header->tag) + bytes}, plaintext, &iv)) {
+      const std::string_view tagged_cipher {socket->begin + offsetof(encrypted_rtsp_header_t, tag), sizeof(header.tag) + bytes};
+      if (socket->session->rtsp_cipher->decrypt(tagged_cipher, plaintext, &iv)) {
         BOOST_LOG(error) << "Failed to verify RTSP message tag"sv;
 
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
@@ -243,7 +257,8 @@ namespace rtsp_stream {
      * @brief Queue an asynchronous read of the payload portion of a plaintext message.
      */
     void read_plaintext_payload() {
-      if (begin == std::end(msg_buf)) {
+      const auto remaining = remaining_capacity();
+      if (remaining == 0) {
         BOOST_LOG(error) << "RTSP: read_plaintext_payload(): Exceeded maximum rtsp packet size: "sv << msg_buf.size();
 
         respond(sock, *session, nullptr, 400, "BAD REQUEST", 0, {});
@@ -255,7 +270,7 @@ namespace rtsp_stream {
       }
 
       sock.async_read_some(
-        boost::asio::buffer(begin, (std::size_t) (std::end(msg_buf) - begin)),
+        boost::asio::buffer(begin, remaining),
         boost::bind(
           &socket_t::handle_plaintext_payload,
           shared_from_this(),
@@ -359,26 +374,20 @@ namespace rtsp_stream {
         socket->read();
       });
 
-      auto begin = std::max(socket->begin - 4, socket->begin);
-      auto buf_size = bytes + (begin - socket->begin);
-      auto end = begin + buf_size;
-
-      constexpr auto needle = "\r\n\r\n"sv;
-
-      auto it = std::search(begin, begin + buf_size, std::begin(needle), std::end(needle));
-      if (it == end) {
-        socket->begin = end;
-
+      const auto previous_size = static_cast<std::size_t>(socket->begin - socket->msg_buf.data());
+      const std::string_view buffer {socket->msg_buf.data(), previous_size + bytes};
+      const auto header_end = find_rtsp_header_end(buffer, previous_size);
+      if (header_end == std::string_view::npos) {
+        socket->begin += bytes;
         return;
       }
 
       // Emulate read completion for payload data
-      socket->begin = it + needle.size();
+      socket->begin = socket->msg_buf.data() + header_end;
       socket->crlf = socket->begin;
-      buf_size = end - socket->begin;
 
       fg.disable();
-      handle_plaintext_payload(socket, ec, buf_size);
+      handle_plaintext_payload(socket, ec, buffer.size() - header_end);
     }
 
     void handle_data(msg_t &&req) {
@@ -901,10 +910,7 @@ namespace rtsp_stream {
     auto seqn_str = std::to_string(req->sequenceNumber);
     seqn.content = const_cast<char *>(seqn_str.c_str());
 
-    std::string_view target {req->message.request.target};
-    auto begin = std::find(std::begin(target), std::end(target), '=') + 1;
-    auto end = std::find(begin, std::end(target), '/');
-    std::string_view type {begin, (size_t) std::distance(begin, end)};
+    const auto type = parse_setup_stream_type(req->message.request.target);
 
     std::uint16_t port;
     if (type == "audio"sv) {
@@ -1072,7 +1078,7 @@ namespace rtsp_stream {
         if (config.monitor.framerate > 1000) {
           config.monitor.encodingFramerate = config.monitor.framerate;
         } else {
-          config.monitor.encodingFramerate = config.monitor.framerate * 1000;
+          config.monitor.encodingFramerate = std::max(0, config.monitor.framerate) * 1000;
         }
       }
 
@@ -1101,7 +1107,7 @@ namespace rtsp_stream {
       BOOST_LOG(info) << "Host Streaming bitrate is [" << configuredBitrateKbps << "kbps]";
 
       // Hack: Restore bitrate for warp mode
-      size_t warp_factor = std::round((float)config.monitor.framerate * 1000 / session.fps);
+      const auto warp_factor = compute_warp_factor(config.monitor.framerate, session.fps);
       if (config::video.limit_framerate && warp_factor >= 2) {
         configuredBitrateKbps *= warp_factor;
         BOOST_LOG(info) << "Warp factor [" << warp_factor << "] engaged";

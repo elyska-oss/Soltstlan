@@ -1,11 +1,14 @@
 // Standalone regression tests for the streaming protocol parsers.
+#include "src/rtsp_validation.h"
 #include "src/stream_packet_validation.h"
 
 #include <array>
 #include <cassert>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -97,6 +100,56 @@ namespace {
     const auto iv = cipher->last<16>();
     assert(iv.front() == 0x12 && iv.back() == 0x34);
   }
+
+  void check_setup_targets() {
+    using rtsp_stream::parse_setup_stream_type;
+    assert(parse_setup_stream_type({}).empty());
+    assert(parse_setup_stream_type("streamid").empty());
+    assert(parse_setup_stream_type("streamid=").empty());
+    assert(parse_setup_stream_type("streamid=/0").empty());
+    assert(parse_setup_stream_type("streamid=audio/0/0") == "audio");
+    assert(parse_setup_stream_type("streamid=video") == "video");
+    assert(parse_setup_stream_type("streamid=control/13/0") == "control");
+  }
+
+  void check_rtsp_framing() {
+    using rtsp_stream::encrypted_rtsp_payload_fits;
+    constexpr std::size_t header = 24;
+    for (std::size_t capacity = 0; capacity <= header; ++capacity) {
+      assert(!encrypted_rtsp_payload_fits(header, 0, capacity));
+    }
+    assert(encrypted_rtsp_payload_fits(header, 0, header + 1));
+    assert(encrypted_rtsp_payload_fits(header, 2023, 2048));
+    assert(!encrypted_rtsp_payload_fits(header, 2024, 2048));
+    assert(!encrypted_rtsp_payload_fits(header, 2025, 2048));
+    assert(!encrypted_rtsp_payload_fits(header, 0x7fffffff, 2048));
+    assert(!encrypted_rtsp_payload_fits(SIZE_MAX, 1, SIZE_MAX));
+    assert(!encrypted_rtsp_payload_fits(SIZE_MAX - 1, UINT32_MAX, SIZE_MAX));
+
+    using rtsp_stream::find_rtsp_header_end;
+    constexpr std::string_view message = "CSeq: 1\r\n\r\ndata";
+    constexpr auto header_end = message.size() - 4;
+    for (std::size_t split = 0; split < header_end; ++split) {
+      assert(find_rtsp_header_end(message.substr(0, split), 0) == std::string_view::npos);
+      assert(find_rtsp_header_end(message, split) == header_end);
+    }
+    assert(find_rtsp_header_end("\r\n\r\n", 1) == 4);
+    assert(find_rtsp_header_end("\r\n\r\n", 3) == 4);
+  }
+
+  void check_warp_factor() {
+    using rtsp_stream::compute_warp_factor;
+    assert(compute_warp_factor(60, 0) == 0);
+    assert(compute_warp_factor(60, -1) == 0);
+    assert(compute_warp_factor(0, 60000) == 0);
+    assert(compute_warp_factor(INT_MIN, 60000) == 0);
+    assert(compute_warp_factor(60, 60000) == 1);
+    assert(compute_warp_factor(89, 60000) == 1);
+    assert(compute_warp_factor(90, 60000) == 2);
+    assert(compute_warp_factor(120, 59940) == 2);
+    assert(compute_warp_factor(240, 60000) == 4);
+    assert(compute_warp_factor(INT_MAX, INT_MAX) == 1000);
+  }
 }  // namespace
 
 int main() {
@@ -104,4 +157,7 @@ int main() {
   check_decrypted_control();
   check_frame_reports();
   check_legacy_input();
+  check_setup_targets();
+  check_rtsp_framing();
+  check_warp_factor();
 }

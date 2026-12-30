@@ -1,12 +1,16 @@
 #include "../tests_common.h"
 
 #include <array>
+#include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <openssl/err.h>
 #include <span>
 #include <src/crypto.h>
+#include <src/rtsp_validation.h>
 #include <src/stream.h>
 #include <src/stream_packet_validation.h>
+#include <string_view>
 #include <vector>
 
 TEST(ControlPackets, RequireCompleteTypeBeforeReadingPayload) {
@@ -128,4 +132,46 @@ TEST(ControlPackets, ReportCipherReinitializationErrors) {
   std::array<std::uint8_t, 16> ciphertext {};
   EXPECT_EQ(cbc.encrypt("audio", ciphertext.data(), &iv), -1);
   ERR_clear_error();
+}
+
+TEST(RtspValidation, ExtractSetupStreamTypeOnlyAfterEquals) {
+  using rtsp_stream::parse_setup_stream_type;
+  EXPECT_TRUE(parse_setup_stream_type({}).empty());
+  EXPECT_TRUE(parse_setup_stream_type("audio").empty());
+  EXPECT_TRUE(parse_setup_stream_type("streamid=").empty());
+  EXPECT_TRUE(parse_setup_stream_type("streamid=/0").empty());
+  EXPECT_EQ(parse_setup_stream_type("streamid=audio/0/0"), "audio");
+  EXPECT_EQ(parse_setup_stream_type("streamid=video"), "video");
+  EXPECT_EQ(parse_setup_stream_type("streamid=control/13/0"), "control");
+}
+
+TEST(RtspValidation, BoundEncryptedPayloadByRemainingCapacity) {
+  using rtsp_stream::encrypted_rtsp_payload_fits;
+  EXPECT_FALSE(encrypted_rtsp_payload_fits(24, 0, 23));
+  EXPECT_FALSE(encrypted_rtsp_payload_fits(24, 0, 24));
+  EXPECT_TRUE(encrypted_rtsp_payload_fits(24, 2023, 2048));
+  EXPECT_FALSE(encrypted_rtsp_payload_fits(24, 2024, 2048));
+  EXPECT_FALSE(encrypted_rtsp_payload_fits(24, 0x7fffffff, 2048));
+  EXPECT_FALSE(encrypted_rtsp_payload_fits(SIZE_MAX - 1, UINT32_MAX, SIZE_MAX));
+}
+
+TEST(RtspValidation, FindHeaderTerminatorAcrossPlaintextReads) {
+  constexpr std::string_view message = "CSeq: 1\r\n\r\nbody";
+  constexpr auto header_end = message.size() - 4;
+  for (std::size_t split = 0; split < header_end; ++split) {
+    EXPECT_EQ(rtsp_stream::find_rtsp_header_end(message.substr(0, split), 0), std::string_view::npos);
+    EXPECT_EQ(rtsp_stream::find_rtsp_header_end(message, split), header_end);
+  }
+}
+
+TEST(RtspValidation, SkipInvalidRatesAndRoundWarpFactor) {
+  using rtsp_stream::compute_warp_factor;
+  EXPECT_EQ(compute_warp_factor(60, 0), 0u);
+  EXPECT_EQ(compute_warp_factor(60, -1), 0u);
+  EXPECT_EQ(compute_warp_factor(0, 60000), 0u);
+  EXPECT_EQ(compute_warp_factor(-1, 60000), 0u);
+  EXPECT_EQ(compute_warp_factor(60, 59940), 1u);
+  EXPECT_EQ(compute_warp_factor(90, 60000), 2u);
+  EXPECT_EQ(compute_warp_factor(240, 60000), 4u);
+  EXPECT_EQ(compute_warp_factor(INT_MAX, INT_MAX), 1000u);
 }
