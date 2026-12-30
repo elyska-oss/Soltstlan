@@ -6,6 +6,8 @@
 
 // standard includes
 #include <chrono>
+#include <cstdio>
+#include <string>
 #include <string_view>
 
 // platform includes
@@ -13,6 +15,9 @@
 #include <winnt.h>
 
 namespace platf {
+  // The caller owns the stream and must close it with fclose().
+  [[nodiscard]] FILE *open_app_output_file(const std::string &path);
+
   void print_status(const std::string_view &prefix, HRESULT status);
   HDESK syncThreadDesktop();
 

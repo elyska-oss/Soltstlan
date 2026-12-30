@@ -42,12 +42,9 @@
 #include "uuid.h"
 
 #ifdef _WIN32
-  // from_utf8() string conversion function
+  #include "env_block_policy.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/utils.h"
-
-  // _SH constants for _wfsopen()
-  #include <share.h>
 #endif
 
 #define DEFAULT_APP_IMAGE_PATH SUNSHINE_ASSETS_DIR "/box.png"
@@ -397,10 +394,25 @@ namespace proc {
     snprintf(fps_buf, sizeof(fps_buf), "%.3f", (float)launch_session->fps / 1000.0f);
     fps_str = fps_buf;
 
+#ifdef _WIN32
+    // Boost.Process serializes each value into a NUL-delimited buffer on assignment.
+    const auto app_name = env_block_policy::sanitize_env_value(_app.name);
+    const auto app_uuid = env_block_policy::sanitize_env_value(_app.uuid);
+    const auto client_uuid = env_block_policy::sanitize_env_value(launch_session->unique_id);
+    const auto client_name = env_block_policy::sanitize_env_value(launch_session->device_name, 256);
+    const auto surround_params = env_block_policy::sanitize_env_value(launch_session->surround_params, 64);
+#else
+    const auto &app_name = _app.name;
+    const auto &app_uuid = _app.uuid;
+    const auto &client_uuid = launch_session->unique_id;
+    const auto &client_name = launch_session->device_name;
+    const auto &surround_params = launch_session->surround_params;
+#endif
+
     // Add Stream-specific environment variables
     // Sunshine Compatibility
     _env["SUNSHINE_APP_ID"] = _app.id;
-    _env["SUNSHINE_APP_NAME"] = _app.name;
+    _env["SUNSHINE_APP_NAME"] = app_name;
     _env["SUNSHINE_CLIENT_WIDTH"] = std::to_string(render_width);
     _env["SUNSHINE_CLIENT_HEIGHT"] = std::to_string(render_height);
     _env["SUNSHINE_CLIENT_FPS"] = config::sunshine.envvar_compatibility_mode ? std::to_string(std::round((float)launch_session->fps / 1000.0f)) : fps_str;
@@ -410,11 +422,11 @@ namespace proc {
     _env["SUNSHINE_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
 
     _env["APOLLO_APP_ID"] = _app.id;
-    _env["APOLLO_APP_NAME"] = _app.name;
-    _env["APOLLO_APP_UUID"] = _app.uuid;
+    _env["APOLLO_APP_NAME"] = app_name;
+    _env["APOLLO_APP_UUID"] = app_uuid;
     _env["APOLLO_APP_STATUS"] = "STARTING";
-    _env["APOLLO_CLIENT_UUID"] = launch_session->unique_id;
-    _env["APOLLO_CLIENT_NAME"] = launch_session->device_name;
+    _env["APOLLO_CLIENT_UUID"] = client_uuid;
+    _env["APOLLO_CLIENT_NAME"] = client_name;
     _env["APOLLO_CLIENT_WIDTH"] = std::to_string(render_width);
     _env["APOLLO_CLIENT_HEIGHT"] = std::to_string(render_height);
     _env["APOLLO_CLIENT_RENDER_WIDTH"] = std::to_string(launch_session->width);
@@ -441,19 +453,12 @@ namespace proc {
         _env["APOLLO_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
         break;
     }
-    _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
-    _env["APOLLO_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = surround_params;
+    _env["APOLLO_CLIENT_AUDIO_SURROUND_PARAMS"] = surround_params;
 
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
-      // fopen() interprets the filename as an ANSI string on Windows, so we must convert it
-      // to UTF-16 and use the wchar_t variants for proper Unicode log file path support.
-      auto woutput = platf::from_utf8(_app.output);
-
-      // Use _SH_DENYNO to allow us to open this log file again for writing even if it is
-      // still open from a previous execution. This is required to handle the case of a
-      // detached process executing again while the previous process is still running.
-      _pipe.reset(_wfsopen(woutput.c_str(), L"a", _SH_DENYNO));
+      _pipe.reset(platf::open_app_output_file(_app.output));
 #else
       _pipe.reset(fopen(_app.output.c_str(), "a"));
 #endif
@@ -1289,7 +1294,15 @@ namespace proc {
 
         if (tree.contains("env") && tree["env"].is_object()) {
           for (auto &item : tree["env"].items()) {
-            this_env[item.key()] = parse_env_val(this_env, item.value().get<std::string>());
+            const auto value = parse_env_val(this_env, item.value().get<std::string>());
+#ifdef _WIN32
+            // The native environment API would silently truncate these strings.
+            if (!env_block_policy::valid_env_name(std::string_view {item.key()}) || value.contains('\0')) {
+              BOOST_LOG(warning) << "Ignoring an invalid application environment entry.";
+              continue;
+            }
+#endif
+            this_env[item.key()] = value;
           }
         }
 
