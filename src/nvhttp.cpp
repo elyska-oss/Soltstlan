@@ -538,7 +538,18 @@ namespace nvhttp {
     launch_session->grant = named_cert_p->grant;
     launch_session->enable_sops = util::from_view(get_arg(args, "sops", "0"));
     launch_session->surround_info = util::from_view(get_arg(args, "surroundAudioInfo", "196610"));
-    launch_session->surround_params = (get_arg(args, "surroundParams", ""));
+    if (const auto it = args.find("surroundParams"); it != args.end()) {
+      // DESCRIBE echoes this value in an SDP line. Keep only bounded, printable ASCII.
+      constexpr std::size_t max_surround_params_length = 64;
+      for (char ch : it->second) {
+        if (ch >= ' ' && ch <= '~') {
+          launch_session->surround_params.push_back(ch);
+          if (launch_session->surround_params.size() == max_surround_params_length) {
+            break;
+          }
+        }
+      }
+    }
     launch_session->gcmap = util::from_view(get_arg(args, "gcmap", "0"));
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     launch_session->virtual_display = util::from_view(get_arg(args, "virtualDisplay", "0")) || named_cert_p->always_use_virtual_display;
@@ -802,23 +813,26 @@ namespace nvhttp {
           tree.put("root.<xmlattr>.status_message", "Pairing already pending");
           return;
         }
+
+        const auto device_name = args.find("devicename");
+        const auto client_cert = args.find("clientcert");
+        const auto salt = args.find("salt");
+        if (device_name == args.end() || client_cert == args.end() || client_cert->second.empty() ||
+            salt == args.end() || salt->second.size() < 32) {
+          tree.put("root.<xmlattr>.status_code", 400);
+          tree.put("root.<xmlattr>.status_message", "Missing or invalid pairing parameters");
+          return;
+        }
+
         pair_session_t sess;
         sess.deadline = std::chrono::steady_clock::now() + 2min;
         sess.peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
-
-        auto deviceName { get_arg(args, "devicename") };
-
-        if (deviceName == "roth"sv) {
-          deviceName = "Legacy Moonlight Client";
-        }
-
         sess.client.uniqueID = std::move(uniqID);
-        sess.client.name = std::move(deviceName);
-        sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
+        sess.client.name = device_name->second == "roth"sv ? "Legacy Moonlight Client" : device_name->second;
+        sess.client.cert = util::from_hex_vec(client_cert->second, true);
+        sess.async_insert_pin.salt = salt->second;
 
         auto ptr = map_id_sess.emplace(sess.client.uniqueID, std::move(sess)).first;
-
-        ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
 
         auto it = args.find("otpauth");
         if (it != std::end(args)) {
@@ -1743,6 +1757,7 @@ namespace nvhttp {
 
       response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
       response->close_connection_after_response = true;
+      return;
     }
 
     response->write();

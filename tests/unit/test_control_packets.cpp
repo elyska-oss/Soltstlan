@@ -7,9 +7,11 @@
 #include <openssl/err.h>
 #include <span>
 #include <src/crypto.h>
+#include <src/nvhttp.h>
 #include <src/rtsp_validation.h>
 #include <src/stream.h>
 #include <src/stream_packet_validation.h>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -174,4 +176,29 @@ TEST(RtspValidation, SkipInvalidRatesAndRoundWarpFactor) {
   EXPECT_EQ(compute_warp_factor(90, 60000), 2u);
   EXPECT_EQ(compute_warp_factor(240, 60000), 4u);
   EXPECT_EQ(compute_warp_factor(INT_MAX, INT_MAX), 1000u);
+}
+
+TEST(ClientNegotiation, BoundSurroundParametersBeforeAdvertisingInSdp) {
+  crypto::named_cert_t client {};
+  client.uuid = "surround-test";
+  const auto launch = [&](const std::string &params) {
+    const nvhttp::args_t args {
+      {"rikey", std::string(32, '0')},
+      {"rikeyid", "1"},
+      {"mode", "1920x1080x60"},
+      {"surroundParams", params}
+    };
+    return nvhttp::make_launch_session(false, false, args, &client)->surround_params;
+  };
+
+  EXPECT_EQ(launch("642012345"), "642012345");
+  EXPECT_EQ(launch("85301234567"), "85301234567");
+  std::string controls;
+  for (int ch = 0; ch < 32; ++ch) {
+    controls.push_back(static_cast<char>(ch));
+  }
+  controls.push_back(0x7f);
+  EXPECT_TRUE(launch(controls).empty());
+  EXPECT_EQ(launch("642" + controls + "012345"), "642012345");
+  EXPECT_EQ(launch(std::string(65, '1')), std::string(64, '1'));
 }
