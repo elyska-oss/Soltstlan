@@ -9,6 +9,7 @@
 
 // standard includes
 #include <cmath>
+#include <optional>
 #include <thread>
 
 // lib includes
@@ -457,6 +458,8 @@ namespace platf {
     decltype(CreateSyntheticPointerDevice) *fnCreateSyntheticPointerDevice;
     decltype(InjectSyntheticPointerInput) *fnInjectSyntheticPointerInput;
     decltype(DestroySyntheticPointerDevice) *fnDestroySyntheticPointerDevice;
+
+    std::optional<touch_port_t> mouse_touch_port;
   };
 
   input_t input() {
@@ -518,7 +521,81 @@ namespace platf {
     return true;
   }
 
+  namespace {
+    bool touch_ports_equal(const touch_port_t &left, const touch_port_t &right) {
+      return left.offset_x == right.offset_x &&
+             left.offset_y == right.offset_y &&
+             left.width == right.width &&
+             left.height == right.height &&
+             left.env_offset_x == right.env_offset_x &&
+             left.env_offset_y == right.env_offset_y;
+    }
+
+    /**
+     * @brief Move the Windows cursor onto the streamed display when relative targeting changes.
+     *
+     * Avoids warping once the cursor is already on the streamed display or while targeting the
+     * same display geometry, preserving low-latency relative movement and raw-input games.
+     */
+    void retarget_mouse_to_touch_port(input_raw_t *raw, const touch_port_t &touch_port) {
+      if (!raw || touch_port.width <= 0 || touch_port.height <= 0) {
+        return;
+      }
+
+      if (raw->mouse_touch_port && touch_ports_equal(*raw->mouse_touch_port, touch_port)) {
+        return;
+      }
+      raw->mouse_touch_port = touch_port;
+
+      const auto virtual_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      const auto virtual_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      const auto virtual_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+      const auto virtual_height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+      if (virtual_width <= 0 || virtual_height <= 0) {
+        return;
+      }
+
+      const POINT target_origin {
+        static_cast<LONG>((touch_port.offset_x - touch_port.env_offset_x) + virtual_x),
+        static_cast<LONG>((touch_port.offset_y - touch_port.env_offset_y) + virtual_y),
+      };
+      const HMONITOR target_monitor = MonitorFromPoint(target_origin, MONITOR_DEFAULTTONULL);
+      if (!target_monitor) {
+        return;
+      }
+
+      MONITORINFO monitor_info {};
+      monitor_info.cbSize = sizeof(monitor_info);
+      if (!GetMonitorInfoW(target_monitor, &monitor_info)) {
+        return;
+      }
+
+      POINT cursor {};
+      if (!GetCursorPos(&cursor) || PtInRect(&monitor_info.rcMonitor, cursor)) {
+        return;
+      }
+
+      const auto center_x = monitor_info.rcMonitor.left + (monitor_info.rcMonitor.right - monitor_info.rcMonitor.left) / 2;
+      const auto center_y = monitor_info.rcMonitor.top + (monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top) / 2;
+
+      INPUT warp {};
+      warp.type = INPUT_MOUSE;
+      warp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+      warp.mi.dx = std::lround(static_cast<float>(center_x - virtual_x) * (static_cast<float>(target_touch_port.width) / static_cast<float>(virtual_width)));
+      warp.mi.dy = std::lround(static_cast<float>(center_y - virtual_y) * (static_cast<float>(target_touch_port.height) / static_cast<float>(virtual_height)));
+      send_input(warp);
+    }
+  }  // namespace
+
   void abs_mouse(input_t &input, const touch_port_t &touch_port, float x, float y) {
+    if (touch_port.width <= 0 || touch_port.height <= 0) {
+      return;
+    }
+
+    if (auto *raw = static_cast<input_raw_t *>(input.get())) {
+      raw->mouse_touch_port = touch_port;
+    }
+
     INPUT i {};
 
     i.type = INPUT_MOUSE;
@@ -531,8 +608,10 @@ namespace platf {
       // MOUSEEVENTF_VIRTUALDESK maps to the entirety of the desktop rather than the primary desktop
       MOUSEEVENTF_VIRTUALDESK;
 
-    auto scaled_x = std::lround((x + touch_port.offset_x) * ((float) target_touch_port.width / (float) touch_port.width));
-    auto scaled_y = std::lround((y + touch_port.offset_y) * ((float) target_touch_port.height / (float) touch_port.height));
+    const auto origin_x = touch_port.offset_x - touch_port.env_offset_x;
+    const auto origin_y = touch_port.offset_y - touch_port.env_offset_y;
+    auto scaled_x = std::lround((x + origin_x) * ((float) target_touch_port.width / (float) touch_port.width));
+    auto scaled_y = std::lround((y + origin_y) * ((float) target_touch_port.height / (float) touch_port.height));
 
     mi.dx = scaled_x;
     mi.dy = scaled_y;
@@ -554,7 +633,7 @@ namespace platf {
   }
 
   void move_mouse(input_t &input, const touch_port_t &touch_port, int deltaX, int deltaY) {
-    (void) touch_port;
+    retarget_mouse_to_touch_port(static_cast<input_raw_t *>(input.get()), touch_port);
     move_mouse(input, deltaX, deltaY);
   }
 

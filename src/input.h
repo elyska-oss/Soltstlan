@@ -71,6 +71,15 @@ namespace input {
     };
 
     /**
+     * @brief Relative mouse event emitted toward the platform backend.
+     */
+    struct relative_mouse_event_t {
+      std::optional<platf::touch_port_t> touch_port;  ///< Target desktop/display bounds when known.
+      int delta_x;  ///< Horizontal delta.
+      int delta_y;  ///< Vertical delta.
+    };
+
+    /**
      * @brief Mouse button event emitted toward the platform backend.
      */
     struct mouse_button_event_t {
@@ -128,6 +137,20 @@ namespace input {
      * @brief Release every key Sunshine tracks as pressed, as a disconnect does.
      */
     void release_held_keys();
+
+    /**
+     * @brief Redirect emitted relative mouse events to a test callback.
+     * @param sink Callback receiving emitted relative mouse events, or empty to restore the platform backend.
+     */
+    void set_relative_mouse_sink(std::function<void(const relative_mouse_event_t &)> sink);
+
+    /**
+     * @brief Process one client relative-mouse packet on the calling thread.
+     * @param input Retained input state.
+     * @param delta_x Horizontal client mouse delta.
+     * @param delta_y Vertical client mouse delta.
+     */
+    void send_relative_mouse_packet(std::shared_ptr<input_t> &input, std::int16_t delta_x, std::int16_t delta_y);
 
     /**
      * @brief Redirect emitted mouse button events to a test callback.

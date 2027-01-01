@@ -153,6 +153,16 @@ namespace input {
   }
 
   /**
+   * @brief Return the optional callback for observing relative mouse events in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(const testing::relative_mouse_event_t &)> &relative_mouse_sink() {
+    static std::function<void(const testing::relative_mouse_event_t &)> sink;
+    return sink;
+  }
+
+  /**
    * @brief Return the optional callback for observing mouse button events in tests.
    *
    * @return Mutable test callback.
@@ -228,7 +238,7 @@ namespace input {
         touch_port_event {std::move(touch_port_event)},
         feedback_queue {std::move(feedback_queue)},
         mouse_left_button_timeout {},
-        touch_port {{0, 0, 0, 0}, 0, 0, 1.0f},
+        touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f},
         accumulated_vscroll_delta {},
         accumulated_hscroll_delta {} {
     }
@@ -506,13 +516,69 @@ namespace input {
     }
   }
 
+  /**
+   * @brief Consume the latest streamed-display geometry for an input session.
+   *
+   * @param input Input session receiving the geometry.
+   */
+  void refresh_touch_port(std::shared_ptr<input_t> &input) {
+    auto &touch_port_event = input->touch_port_event;
+    if (touch_port_event->peek()) {
+      input->touch_port = *touch_port_event->pop();
+    }
+  }
+
+  /**
+   * @brief Convert stream touch geometry to platform pointer bounds.
+   *
+   * @param touch_port Stream touch geometry.
+   * @return Platform pointer bounds for the full desktop and streamed display.
+   */
+  platf::touch_port_t platform_touch_port(const input::touch_port_t &touch_port) {
+    return {
+      touch_port.offset_x,
+      touch_port.offset_y,
+      touch_port.env_width,
+      touch_port.env_height,
+      touch_port.env_offset_x,
+      touch_port.env_offset_y,
+    };
+  }
+
+  void emit_relative_mouse(int delta_x, int delta_y) {
+#ifdef SUNSHINE_TESTS
+    if (const auto &sink = relative_mouse_sink(); sink) {
+      sink(testing::relative_mouse_event_t {std::nullopt, delta_x, delta_y});
+      return;
+    }
+#endif
+    platf::move_mouse(platf_input, delta_x, delta_y);
+  }
+
+  void emit_relative_mouse(const platf::touch_port_t &touch_port, int delta_x, int delta_y) {
+#ifdef SUNSHINE_TESTS
+    if (const auto &sink = relative_mouse_sink(); sink) {
+      sink(testing::relative_mouse_event_t {touch_port, delta_x, delta_y});
+      return;
+    }
+#endif
+    platf::move_mouse(platf_input, touch_port, delta_x, delta_y);
+  }
+
   void passthrough(std::shared_ptr<input_t> &input, PNV_REL_MOUSE_MOVE_PACKET packet) {
     if (!config::input.mouse) {
       return;
     }
 
     input->delay_left_release = false;
-    platf::move_mouse(platf_input, util::endian::big(packet->deltaX), util::endian::big(packet->deltaY));
+    refresh_touch_port(input);
+    const auto delta_x = util::endian::big(packet->deltaX);
+    const auto delta_y = util::endian::big(packet->deltaY);
+    if (input->touch_port) {
+      emit_relative_mouse(platform_touch_port(input->touch_port), delta_x, delta_y);
+    } else {
+      emit_relative_mouse(delta_x, delta_y);
+    }
   }
 
   /**
@@ -523,11 +589,8 @@ namespace input {
    * @return The host-relative coordinate pair if a touchport is available.
    */
   std::optional<std::pair<float, float>> client_to_touchport(std::shared_ptr<input_t> &input, const std::pair<float, float> &val, const std::pair<float, float> &size) {
-    auto &touch_port_event = input->touch_port_event;
+    refresh_touch_port(input);
     auto &touch_port = input->touch_port;
-    if (touch_port_event->peek()) {
-      touch_port = *touch_port_event->pop();
-    }
     if (!touch_port) {
       BOOST_LOG(verbose) << "Ignoring early absolute input without a touch port"sv;
       return std::nullopt;
@@ -607,15 +670,7 @@ namespace input {
       return;
     }
 
-    auto &touch_port = input->touch_port;
-    platf::touch_port_t abs_port {
-      touch_port.offset_x,
-      touch_port.offset_y,
-      touch_port.env_width,
-      touch_port.env_height
-    };
-
-    platf::abs_mouse(platf_input, abs_port, tpcoords->first, tpcoords->second);
+    platf::abs_mouse(platf_input, platform_touch_port(input->touch_port), tpcoords->first, tpcoords->second);
   }
 
   void emit_mouse_button(int button, bool release) {
@@ -1037,13 +1092,7 @@ namespace input {
       return;
     }
 
-    auto &touch_port = input->touch_port;
-    platf::touch_port_t abs_port {
-      touch_port.offset_x,
-      touch_port.offset_y,
-      touch_port.env_width,
-      touch_port.env_height
-    };
+    const auto abs_port = platform_touch_port(input->touch_port);
 
     // Renormalize the coordinates
     coords->first /= abs_port.width;
@@ -1093,13 +1142,7 @@ namespace input {
       return;
     }
 
-    auto &touch_port = input->touch_port;
-    platf::touch_port_t abs_port {
-      touch_port.offset_x,
-      touch_port.offset_y,
-      touch_port.env_width,
-      touch_port.env_height
-    };
+    const auto abs_port = platform_touch_port(input->touch_port);
 
     // Renormalize the coordinates
     coords->first /= abs_port.width;
@@ -1985,6 +2028,20 @@ namespace input {
 
     void release_held_keys() {
       reset_keyboard_keys();
+    }
+
+    void set_relative_mouse_sink(std::function<void(const relative_mouse_event_t &)> sink) {
+      relative_mouse_sink() = std::move(sink);
+    }
+
+    void send_relative_mouse_packet(std::shared_ptr<input_t> &input, std::int16_t delta_x, std::int16_t delta_y) {
+      NV_REL_MOUSE_MOVE_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+      packet.deltaX = util::endian::big(delta_x);
+      packet.deltaY = util::endian::big(delta_y);
+
+      ::input::passthrough(input, &packet);
     }
 
     void set_mouse_button_sink(std::function<void(const mouse_button_event_t &)> sink) {

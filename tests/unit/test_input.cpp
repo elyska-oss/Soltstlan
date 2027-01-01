@@ -44,8 +44,12 @@ namespace {
       config::input.mouse = true;
       config::input.keyboard = true;
       mouse_events_.clear();
+      relative_mouse_events_.clear();
       input::testing::set_mouse_button_sink([this](const input::testing::mouse_button_event_t &event) {
         mouse_events_.push_back(event);
+      });
+      input::testing::set_relative_mouse_sink([this](const input::testing::relative_mouse_event_t &event) {
+        relative_mouse_events_.push_back(event);
       });
     }
 
@@ -54,11 +58,13 @@ namespace {
       input::testing::set_input_task_sink({});
       input::testing::release_held_mouse_buttons();
       input::testing::set_mouse_button_sink({});
+      input::testing::set_relative_mouse_sink({});
       config::input = original_input_;
     }
 
     config::input_t original_input_ {};
     std::vector<input::testing::mouse_button_event_t> mouse_events_;
+    std::vector<input::testing::relative_mouse_event_t> relative_mouse_events_;
   };
 }  // namespace
 
@@ -210,4 +216,56 @@ TEST_F(InputQueueAndMouseTest, ReleasesEveryHeldMouseButtonOnDisconnect) {
     EXPECT_EQ(mouse_events_.back().button, button);
     EXPECT_TRUE(mouse_events_.back().release);
   }
+}
+
+TEST_F(InputQueueAndMouseTest, RetargetsRelativeMouseFromLatestStreamGeometry) {
+  auto session_mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(session_mail);
+  ASSERT_NE(stream_input, nullptr);
+
+  // Before stream geometry arrives, relative movement falls back to untargeted deltas.
+  input::testing::send_relative_mouse_packet(stream_input, 3, -2);
+  ASSERT_EQ(relative_mouse_events_.size(), 1U);
+  EXPECT_FALSE(relative_mouse_events_.back().touch_port.has_value());
+  EXPECT_EQ(relative_mouse_events_.back().delta_x, 3);
+  EXPECT_EQ(relative_mouse_events_.back().delta_y, -2);
+
+  input::touch_port_t left_viewport {
+    {
+      .offset_x = -1920,
+      .offset_y = 0,
+      .width = 1920,
+      .height = 1080,
+      .env_offset_x = -1920,
+      .env_offset_y = 0,
+    },
+    3840,
+    1080,
+    0.0F,
+    0.0F,
+    1.0F,
+  };
+
+  session_mail->event<input::touch_port_t>(mail::touch_port)->raise(left_viewport);
+  input::testing::send_relative_mouse_packet(stream_input, 12, -7);
+  ASSERT_EQ(relative_mouse_events_.size(), 2U);
+  ASSERT_TRUE(relative_mouse_events_.back().touch_port.has_value());
+  EXPECT_EQ(relative_mouse_events_.back().delta_x, 12);
+  EXPECT_EQ(relative_mouse_events_.back().delta_y, -7);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->offset_x, -1920);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->offset_y, 0);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->width, 3840);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->height, 1080);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->env_offset_x, -1920);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->env_offset_y, 0);
+
+  left_viewport.offset_x = 0;
+  session_mail->event<input::touch_port_t>(mail::touch_port)->raise(left_viewport);
+  input::testing::send_relative_mouse_packet(stream_input, -5, 9);
+  ASSERT_EQ(relative_mouse_events_.size(), 3U);
+  ASSERT_TRUE(relative_mouse_events_.back().touch_port.has_value());
+  EXPECT_EQ(relative_mouse_events_.back().delta_x, -5);
+  EXPECT_EQ(relative_mouse_events_.back().delta_y, 9);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->offset_x, 0);
+  EXPECT_EQ(relative_mouse_events_.back().touch_port->env_offset_x, -1920);
 }
