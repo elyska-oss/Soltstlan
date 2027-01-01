@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.0-beta.3 (2027-01-01)
+
+- Fix an AMD AMF encoder startup and teardown hang on Windows where `~avcodec_encode_session_t()` invoked the FFmpeg 8.0 flush loop against the pinned FFmpeg 7.1 `build-deps` (`libavcodec 61`), causing `h264_amf` to busy-spin one CPU core during `video::probe_encoders()` and block Web UI and system tray initialization (upstream Apollo #1588). Gate the destructor flush and AMF `async_depth` option on `LIBAVCODEC_VERSION_MAJOR >= 62`.
+
+The Windows x64 installer remains unsigned. Streaming protocols, security boundaries and driver support are unchanged from beta.2.
+
 ## 0.1.0-beta.2 (2026-12-30)
 
 - Upgrade Web UI administrator password hashes to salted PBKDF2-HMAC-SHA256 (600,000 iterations) with constant-time verification and automatic in-place migration on first successful login. Store new Windows administrator credentials in `credentials/credentials.json` inside a directory restricted to `SYSTEM` and `Administrators`, while preserving existing `soltstlan_state.json` credentials on upgrades and unelevated `--shortcut` launches.
