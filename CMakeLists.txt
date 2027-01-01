@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 # `cmake_path(CONVERT ... TO_NATIVE_PATH_LIST ...)` requires 3.20
 # todo - set this conditionally
 
-project(Soltstlan VERSION 0.1.0
+project(Soltstlan VERSION 0.1.1
         DESCRIPTION "Windows-first, low-latency game streaming host for trusted LANs"
         HOMEPAGE_URL "https://github.com/elyska-oss/Soltstlan")
 

@@ -1,7 +1,7 @@
 {
   "name": "soltstlan",
   "private": true,
-  "version": "0.1.0-dev",
+  "version": "0.1.1-dev",
   "scripts": {
     "test": "node --test tests/web/*.test.js",
     "test:security-ui": "node --test tests/web/security-ui.js",

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.1.1-beta.1 (2027-01-01)
+
+- Upgrade Windows x64 prebuilt FFmpeg encoder libraries to **FFmpeg 8.1** (`LizardByte/build-deps` `v2026.1207.15500`, SHA-256 pinned with filtered `ffnvcodec` headers and unified bundled Opus 1.6.1).
+- Bound encrypted video UDP batches strictly under 64 KiB (`65507` bytes including the 32-byte encryption prefix) and remove the C99 VLA buffer in Windows `platf::send_batch()`.
+- Remove the Artemis-only OTP pairing endpoint (`/api/otp`) and UI while rejecting `otpauth` requests with HTTP `403` before pairing session queueing.
+- Enable `install_steam_audio_drivers` by default so Steam Streaming Speakers is available out of the box for host muting and client audio streaming.
+- Port selected upstream Sunshine improvements (without ViGEm or `libvirtualhid`):
+  - **Video, AMD AMF & Windows Display**: H.264 CAVLC AMF profile selection, `amd_max_au_size`, probed 10-bit/HDR capability gating with automatic SDR fallback, FP16 SDR gamma option (`fp16_sdr_gamma_encoded`) and diagnostics, fractional refresh rate support (`framerateX100`), WGC capture pacing improvements, timed capture event pop and teardown fixes, and preserved saved display layout recovery (`libdisplaydevice` updated to `a2afc043`).
+  - **Stream, RTSP, NVHTTP & Audio**: UDP ping endpoint isolation, ENet peer timeout hardening, `dscp_tagging`, `packetsize`, `max_stream_resolution`, `fec_percentage` range `0-100`, RTSP accept retry without dropping active streams, retried pairing session replacement (preserving `request_id` and peer validation), waking display encoder probe retries, continuous audio keepalive with Windows WASAPI silence pacing, and direct capture of a configured audio sink without changing the Windows default device.
+  - **Input & Logging**: Per-stream serialized input dispatch, mouse X2 button tracking, extended keyboard modifier handling, Right-Alt-to-Win remap, native Windows relative mouse retargeting to the streamed display, KVM cursor recovery (`enable_mouse_keys`), bounded `util::from_hex`, and 5-generation log rotation (`.1` through `.5`) with symlink/reparse-point refusal and handle-verified private ACL checks in `soltstlansvc.exe`.
+  - **Web UI**: Authenticated device dropdown menus (`GET /api/audio-sinks` and `GET /api/displays`) for Audio Sink, Virtual Sink and Display Id with automatic detection and manual entry fallback.
+
+The Windows x64 installer remains unsigned. Existing security defaults, local-only privileged settings and pairing boundaries are preserved.
+
 ## 0.1.0-beta.3 (2027-01-01)
 
 - Fix an AMD AMF encoder startup and teardown hang on Windows where `~avcodec_encode_session_t()` invoked the FFmpeg 8.0 flush loop against the pinned FFmpeg 7.1 `build-deps` (`libavcodec 61`), causing `h264_amf` to busy-spin one CPU core during `video::probe_encoders()` and block Web UI and system tray initialization (upstream Apollo #1588). Gate the destructor flush and AMF `async_depth` option on `LIBAVCODEC_VERSION_MAJOR >= 62`.
