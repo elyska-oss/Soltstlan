@@ -15,6 +15,10 @@
 #include "thread_safe.h"
 #include "crypto.h"
 
+#ifndef MODIFIER_EXTENDED
+  #define MODIFIER_EXTENDED 0x10
+#endif
+
 namespace input {
   struct input_t;
 
@@ -57,6 +61,16 @@ namespace input {
 #ifdef SUNSHINE_TESTS
   namespace testing {
     /**
+     * @brief Keyboard event emitted toward the platform backend.
+     */
+    struct keyboard_event_t {
+      std::uint16_t key_code;  ///< Platform keycode after the configured keybinding remap.
+      bool release;  ///< Whether the event releases the key.
+      std::uint8_t flags;  ///< Bit flags carried by the client keyboard packet.
+      bool extended = false;  ///< Whether the client positively identified an extended key.
+    };
+
+    /**
      * @brief Mouse button event emitted toward the platform backend.
      */
     struct mouse_button_event_t {
@@ -88,6 +102,32 @@ namespace input {
      * @param input Retained stream input state.
      */
     void process_queued_messages(std::shared_ptr<input_t> input);
+
+    /**
+     * @brief Redirect emitted keyboard events to a test callback.
+     * @param sink Callback receiving emitted keyboard events, or empty to restore the platform backend.
+     */
+    void set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink);
+
+    /**
+     * @brief Process one client keyboard packet on the calling thread.
+     * @param input Retained input state.
+     * @param key_code Client virtual-key code.
+     * @param modifiers Client modifier bitmask (MODIFIER_*).
+     * @param flags Client keyboard packet flags.
+     * @param release Whether the packet releases the key.
+     */
+    void send_keyboard_packet(std::shared_ptr<input_t> &input, std::uint16_t key_code, std::uint8_t modifiers, std::uint8_t flags, bool release);
+
+    /**
+     * @brief Forget every key Sunshine tracks as pressed and cancel any pending key repeat.
+     */
+    void reset_keyboard_state();
+
+    /**
+     * @brief Release every key Sunshine tracks as pressed, as a disconnect does.
+     */
+    void release_held_keys();
 
     /**
      * @brief Redirect emitted mouse button events to a test callback.

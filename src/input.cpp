@@ -107,12 +107,31 @@ namespace input {
   }
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
+
+  /**
+   * @brief Press state retained so releases and repeats use the key's original identity.
+   */
+  struct key_press_state_t {
+    uint16_t key_code = 0;  ///< Mapped host keycode that was actually injected on press.
+    bool extended = false;  ///< Whether its press identified an extended key.
+  };
+
   // Release the key that was actually injected, even after a mapping change.
-  static std::unordered_map<key_press_id_t, uint16_t> key_press {};
+  static std::unordered_map<key_press_id_t, key_press_state_t> key_press {};
   // Indexed by the Moonlight button ID (BUTTON_LEFT = 1 through BUTTON_X2 = 5); slot 0 is unused.
   static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
 
 #ifdef SUNSHINE_TESTS
+  /**
+   * @brief Return the optional callback for observing keyboard events in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(const testing::keyboard_event_t &)> &keyboard_sink() {
+    static std::function<void(const testing::keyboard_event_t &)> sink;
+    return sink;
+  }
+
   /**
    * @brief Return the optional callback for observing queued packet dispatch in tests.
    *
@@ -216,6 +235,9 @@ namespace input {
 
     // Keep track of alt+ctrl+shift key combo
     int shortcutFlags;
+
+    bool left_alt_pressed = false;
+    bool right_alt_pressed = false;
 
     std::vector<gamepad_t> gamepads;
     std::unique_ptr<platf::client_input_t> client_context;
@@ -741,34 +763,51 @@ namespace input {
     }
   }
 
-  void send_key_and_modifiers(uint16_t key_code, bool release, uint8_t flags, uint8_t synthetic_modifiers) {
+  void emit_keyboard_update(uint16_t key_code, bool release, uint8_t flags, bool extended = false) {
+#ifdef SUNSHINE_TESTS
+    if (const auto &sink = keyboard_sink(); sink) {
+      sink(testing::keyboard_event_t {key_code, release, flags, extended});
+      return;
+    }
+#endif
+    platf::keyboard_update(platf_input, key_code, release, flags, extended);
+  }
+
+  void send_key_and_modifiers(uint16_t key_code, bool release, uint8_t flags, uint8_t synthetic_modifiers, bool extended) {
     if (!release) {
       // Press any synthetic modifiers required for this key
       if (synthetic_modifiers & MODIFIER_SHIFT) {
-        platf::keyboard_update(platf_input, VKEY_SHIFT, false, flags);
+        emit_keyboard_update(VKEY_SHIFT, false, flags);
       }
       if (synthetic_modifiers & MODIFIER_CTRL) {
-        platf::keyboard_update(platf_input, VKEY_CONTROL, false, flags);
+        emit_keyboard_update(VKEY_CONTROL, false, flags);
       }
       if (synthetic_modifiers & MODIFIER_ALT) {
-        platf::keyboard_update(platf_input, VKEY_MENU, false, flags);
+        emit_keyboard_update(VKEY_MENU, false, flags);
       }
     }
 
-    platf::keyboard_update(platf_input, key_code, release, flags);
+    emit_keyboard_update(key_code, release, flags, extended);
 
     if (!release) {
       // Raise any synthetic modifier keys we pressed
       if (synthetic_modifiers & MODIFIER_SHIFT) {
-        platf::keyboard_update(platf_input, VKEY_SHIFT, true, flags);
+        emit_keyboard_update(VKEY_SHIFT, true, flags);
       }
       if (synthetic_modifiers & MODIFIER_CTRL) {
-        platf::keyboard_update(platf_input, VKEY_CONTROL, true, flags);
+        emit_keyboard_update(VKEY_CONTROL, true, flags);
       }
       if (synthetic_modifiers & MODIFIER_ALT) {
-        platf::keyboard_update(platf_input, VKEY_MENU, true, flags);
+        emit_keyboard_update(VKEY_MENU, true, flags);
       }
     }
+  }
+
+  void reset_keyboard_keys() {
+    for (const auto &[id, pressed] : key_press) {
+      send_key_and_modifiers(pressed.key_code, true, flags_from_kpid(id), 0, pressed.extended);
+    }
+    key_press.clear();
   }
 
 #ifdef _WIN32
@@ -790,7 +829,7 @@ namespace input {
       modifiers |= input_t::SHIFT;
     }
     for (const auto &[id, pressed] : key_press) {
-      update_shortcutFlags(&modifiers, pressed & 0xFF, false);
+      update_shortcutFlags(&modifiers, pressed.key_code & 0xFF, false);
     }
     return modifiers == input_t::SHORTCUT;
   }
@@ -804,12 +843,12 @@ namespace input {
       return;
     }
 #ifdef _WIN32
-    if (local_takeover_shortcut(held->second, synthetic_modifiers)) {
+    if (local_takeover_shortcut(held->second.key_code, synthetic_modifiers)) {
       return;
     }
 #endif
 
-    send_key_and_modifiers(held->second, false, flags_from_kpid(id), synthetic_modifiers);
+    send_key_and_modifiers(held->second.key_code, false, flags_from_kpid(id), synthetic_modifiers, held->second.extended);
 
     key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_period, owner, id, synthetic_modifiers).task_id;
   }
@@ -821,12 +860,19 @@ namespace input {
 
     auto release = util::endian::little(packet->header.magic) == KEY_UP_EVENT_MAGIC;
     auto keyCode = packet->keyCode & 0x00FF;
+
+    if (keyCode == VKEY_LMENU) {
+      input->left_alt_pressed = !release;
+    } else if (keyCode == VKEY_RMENU) {
+      input->right_alt_pressed = !release;
+    }
+
     const auto id = make_kpid(keyCode, packet->flags);
     const auto held = key_press.find(id);
     if (release) {
       if (held != key_press.end()) {
-        send_key_and_modifiers(held->second, true, packet->flags, 0);
-        update_shortcutFlags(&input->shortcutFlags, held->second, true);
+        send_key_and_modifiers(held->second.key_code, true, packet->flags, 0, held->second.extended);
+        update_shortcutFlags(&input->shortcutFlags, held->second.key_code, true);
         key_press.erase(held);
       }
       return;
@@ -835,20 +881,28 @@ namespace input {
       return;
     }
 
+    // Right-alt maps to meta, so it must not also register as ALT
+    int modifiers = static_cast<unsigned char>(packet->modifiers);
+    if (config::input.key_rightalt_to_key_win &&
+        input->right_alt_pressed && !input->left_alt_pressed) {
+      modifiers &= ~MODIFIER_ALT;
+    }
+
     // Synthesize only the requested modifiers that are not already held.
     uint8_t synthetic_modifiers = 0;
     if (!is_modifier(keyCode)) {
-      if (!(input->shortcutFlags & input_t::SHIFT) && (packet->modifiers & MODIFIER_SHIFT)) {
+      if (!(input->shortcutFlags & input_t::SHIFT) && (modifiers & MODIFIER_SHIFT)) {
         synthetic_modifiers |= MODIFIER_SHIFT;
       }
-      if (!(input->shortcutFlags & input_t::CTRL) && (packet->modifiers & MODIFIER_CTRL)) {
+      if (!(input->shortcutFlags & input_t::CTRL) && (modifiers & MODIFIER_CTRL)) {
         synthetic_modifiers |= MODIFIER_CTRL;
       }
-      if (!(input->shortcutFlags & input_t::ALT) && (packet->modifiers & MODIFIER_ALT)) {
+      if (!(input->shortcutFlags & input_t::ALT) && (modifiers & MODIFIER_ALT)) {
         synthetic_modifiers |= MODIFIER_ALT;
       }
     }
 
+    const bool extended = (modifiers & MODIFIER_EXTENDED) != 0;
     const auto mapped = map_keycode(keyCode);
 #ifdef _WIN32
     if (local_takeover_shortcut(mapped, synthetic_modifiers)) {
@@ -867,8 +921,8 @@ namespace input {
       key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_delay, std::weak_ptr {input}, id, synthetic_modifiers).task_id;
     }
 
-    key_press.emplace(id, mapped);
-    send_key_and_modifiers(mapped, false, packet->flags, synthetic_modifiers);
+    key_press.emplace(id, key_press_state_t {mapped, extended});
+    send_key_and_modifiers(mapped, false, packet->flags, synthetic_modifiers, extended);
     update_shortcutFlags(&input->shortcutFlags, mapped, false);
   }
 
@@ -1774,10 +1828,10 @@ namespace input {
       mouse_press[BUTTON_LEFT] = true;
     }
     reset_mouse_buttons();
-    for (const auto &[id, pressed] : key_press) {
-      send_key_and_modifiers(pressed, true, flags_from_kpid(id), 0);
-    }
-    key_press.clear();
+    reset_keyboard_keys();
+    input->shortcutFlags = 0;
+    input->left_alt_pressed = false;
+    input->right_alt_pressed = false;
 #ifdef _WIN32
     if (input->physical) {
       // Destroy synthetic devices on the worker that runs their raw-pointer
@@ -1904,6 +1958,33 @@ namespace input {
 
     void process_queued_messages(std::shared_ptr<input_t> input) {
       ::input::passthrough_queued_messages(std::move(input));
+    }
+
+    void set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink) {
+      keyboard_sink() = std::move(sink);
+    }
+
+    void send_keyboard_packet(std::shared_ptr<input_t> &input, std::uint16_t key_code, std::uint8_t modifiers, std::uint8_t flags, bool release) {
+      NV_KEYBOARD_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(release ? KEY_UP_EVENT_MAGIC : KEY_DOWN_EVENT_MAGIC);
+      packet.flags = static_cast<char>(flags);
+      packet.keyCode = static_cast<short>(key_code);
+      packet.modifiers = static_cast<char>(modifiers);
+
+      ::input::passthrough(input, &packet);
+    }
+
+    void reset_keyboard_state() {
+      if (key_press_repeat_id) {
+        task_pool.cancel(key_press_repeat_id);
+        key_press_repeat_id = nullptr;
+      }
+      key_press.clear();
+    }
+
+    void release_held_keys() {
+      reset_keyboard_keys();
     }
 
     void set_mouse_button_sink(std::function<void(const mouse_button_event_t &)> sink) {

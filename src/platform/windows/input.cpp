@@ -620,18 +620,17 @@ namespace platf {
   }
 
   void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags, bool extended) {
-    (void) extended;
     INPUT i {};
     i.type = INPUT_KEYBOARD;
     auto &ki = i.ki;
 
     // If the client did not normalize this VK code to a US English layout, we can't accurately convert it to a scancode.
-    // If we're set to always send scancodes, we will use the current keyboard layout to convert to a scancode. This will
-    // assume the client and host have the same keyboard layout, but it's probably better than always using US English.
+    // If we're set to always send scancodes (or the client identified an extended key such as keypad Enter),
+    // use the current keyboard layout to convert to a scancode.
     if (!(flags & SS_KBE_FLAG_NON_NORMALIZED)) {
       // Mask off the extended key byte
       ki.wScan = VK_TO_SCANCODE_MAP[modcode & 0xFF];
-    } else if (config::input.always_send_scancodes && modcode != VK_LWIN && modcode != VK_RWIN && modcode != VK_PAUSE) {
+    } else if ((config::input.always_send_scancodes || extended) && modcode != VK_LWIN && modcode != VK_RWIN && modcode != VK_PAUSE) {
       // For some reason, MapVirtualKey(VK_LWIN, MAPVK_VK_TO_VSC) doesn't seem to work :/
       ki.wScan = MapVirtualKey(modcode, MAPVK_VK_TO_VSC);
     }
@@ -645,27 +644,31 @@ namespace platf {
     }
 
     // https://docs.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input#keystroke-message-flags
-    switch (modcode) {
-      case VK_LWIN:
-      case VK_RWIN:
-      case VK_RMENU:
-      case VK_RCONTROL:
-      case VK_INSERT:
-      case VK_DELETE:
-      case VK_HOME:
-      case VK_END:
-      case VK_PRIOR:
-      case VK_NEXT:
-      case VK_UP:
-      case VK_DOWN:
-      case VK_LEFT:
-      case VK_RIGHT:
-      case VK_DIVIDE:
-      case VK_APPS:
-        ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-        break;
-      default:
-        break;
+    if (extended) {
+      ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    } else {
+      switch (modcode) {
+        case VK_LWIN:
+        case VK_RWIN:
+        case VK_RMENU:
+        case VK_RCONTROL:
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_DIVIDE:
+        case VK_APPS:
+          ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+          break;
+        default:
+          break;
+      }
     }
 
     if (release) {
