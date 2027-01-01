@@ -5,12 +5,14 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <functional>
 #include <future>
 #include <queue>
 #include <string_view>
+#include <thread>
 
 // lib includes
 #include <boost/endian/arithmetic.hpp>
@@ -610,7 +612,19 @@ namespace stream {
           }
           break;
         case ENET_EVENT_TYPE_CONNECT:
-          BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+          {
+            BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+            // Without this the peer keeps ENet's default timeout (5 s minimum), so a short network outage
+            // drops the client even though the session itself tolerates ping_timeout. Extend ENet's retry
+            // window when the session's inactivity timeout needs more time; never shorten ENet's defaults.
+            const auto ping_timeout = static_cast<enet_uint32>(std::max<std::int64_t>(0, config::stream.ping_timeout.count()));
+            enet_peer_timeout(
+              event.peer,
+              0,
+              std::max<enet_uint32>(ENET_PEER_TIMEOUT_MINIMUM, ping_timeout),
+              std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, ping_timeout)
+            );
+          }
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
@@ -1273,7 +1287,8 @@ namespace stream {
 
     auto &io = ctx.io_context;
 
-    udp::endpoint peer;
+    // Pending audio and video receives must not write into the same endpoint.
+    std::array<udp::endpoint, 2> peers;
 
     std::array<char, 2048> buf[2];
     std::function<void(const boost::system::error_code, size_t)> recv_func[2];
@@ -1304,6 +1319,7 @@ namespace stream {
 
     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
+        auto &peer = peers[buf_elem];
         auto fg = util::fail_guard([&]() {
           sock.async_receive_from(asio::buffer(buf[buf_elem]), peer, 0, recv_func[buf_elem]);
         });
@@ -1346,13 +1362,122 @@ namespace stream {
     recv_func_init(video_sock, 0, peer_to_video_session);
     recv_func_init(audio_sock, 1, peer_to_audio_session);
 
-    video_sock.async_receive_from(asio::buffer(buf[0]), peer, 0, recv_func[0]);
-    audio_sock.async_receive_from(asio::buffer(buf[1]), peer, 0, recv_func[1]);
+    video_sock.async_receive_from(asio::buffer(buf[0]), peers[0], 0, recv_func[0]);
+    audio_sock.async_receive_from(asio::buffer(buf[1]), peers[1], 0, recv_func[1]);
 
     while (!broadcast_shutdown_event->peek()) {
       io.run();
     }
   }
+
+#ifdef SUNSHINE_TESTS
+  /**
+   * @brief Exercise production ping routing with concurrent loopback audio and video receives.
+   * @param session_id_pings Use session-ID pings instead of legacy address-based pings.
+   * @return True when every ping retains its sending channel's endpoint and payload.
+   */
+  bool test_receive_ping_endpoints(bool session_id_pings) {
+    broadcast_ctx_t ctx;
+    const auto loopback = asio::ip::address_v4::loopback();
+    ctx.video_sock.open(udp::v4());
+    ctx.audio_sock.open(udp::v4());
+    ctx.video_sock.bind(udp::endpoint {loopback, 0});
+    ctx.audio_sock.bind(udp::endpoint {loopback, 0});
+    ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(4);
+
+    udp::socket video_sender {ctx.io_context, udp::endpoint {loopback, 0}};
+    udp::socket audio_sender {ctx.io_context, udp::endpoint {loopback, 0}};
+    const std::array expected {video_sender.local_endpoint(), audio_sender.local_endpoint()};
+    const std::string token {"abcdefghijklmnop"};
+    const auto packet = session_id_pings ? token + std::string(4, '\0') : "PING"s;
+    std::array<message_queue_t, 2> queues;
+    for (std::size_t channel = 0; channel < queues.size(); ++channel) {
+      queues[channel] = std::make_shared<message_queue_t::element_type>(4);
+      const auto id = session_id_pings ? av_session_id_t {token} : av_session_id_t {asio::ip::address {loopback}};
+      ctx.message_queue_queue->raise(static_cast<socket_e>(channel), id, queues[channel]);
+    }
+
+    // Queued packets exercise both initial receives and callback rearming before the next handler runs.
+    for (int packet_index = 0; packet_index < 2; ++packet_index) {
+      video_sender.send_to(asio::buffer(packet), ctx.video_sock.local_endpoint());
+      audio_sender.send_to(asio::buffer(packet), ctx.audio_sock.local_endpoint());
+    }
+
+    auto shutdown = mail::man->event<bool>(mail::broadcast_shutdown);
+    shutdown->reset();
+    auto reset_shutdown = util::fail_guard([&shutdown]() {
+      shutdown->reset();
+    });
+    bool matched = true;
+    std::jthread observer {[&]() {
+      for (std::size_t channel = 0; channel < queues.size(); ++channel) {
+        for (int packet_index = 0; packet_index < 2; ++packet_index) {
+          auto received = queues[channel]->pop(1s);
+          if (!received || received->first != expected[channel] || received->second != packet) {
+            matched = false;
+          }
+        }
+      }
+      shutdown->raise(true);
+      ctx.io_context.stop();
+    }};
+    recvThread(ctx);
+    observer.join();
+    return matched;
+  }
+
+  /**
+   * @brief Accept a loopback ENet client on a test control server and read the retry timeout it configured.
+   *
+   * Registers one session with session-ID matching, binds the control server to an ephemeral loopback port and
+   * services a local ENet client with the matching connect data until `control_server_t::iterate()` accepts it.
+   *
+   * @return Minimum and maximum ENet retry timeout of the accepted server peer in milliseconds, or `std::nullopt`
+   *         when no peer was accepted within two seconds.
+   */
+  std::optional<std::pair<std::uint32_t, std::uint32_t>> test_accepted_peer_timeout() {
+    constexpr std::uint32_t connect_data = 0x5E551D01;
+
+    auto session = std::make_unique<session_t>();
+    session->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+    session->control.connect_data = connect_data;
+
+    control_server_t server;
+    if (server.bind(net::af_e::IPV4, 0)) {
+      return std::nullopt;
+    }
+    {
+      auto lg = server._sessions.lock();
+      server._sessions->push_back(session.get());
+    }
+
+    net::host_t client {enet_host_create(AF_INET, nullptr, 1, 1, 0, 0)};
+    if (!client) {
+      return std::nullopt;
+    }
+    // Keep the bound IPv4 address and port and replace only the wildcard host with loopback.
+    ENetAddress address = server._host->address;
+    reinterpret_cast<sockaddr_in *>(&address.address)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (!enet_host_connect(client.get(), &address, 1, connect_data)) {
+      return std::nullopt;
+    }
+
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> timeout;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!timeout && std::chrono::steady_clock::now() < deadline) {
+      ENetEvent event;
+      enet_host_service(client.get(), &event, 10);
+      server.iterate(10ms);
+      if (session->control.peer) {
+        timeout = std::pair {session->control.peer->timeoutMinimum, session->control.peer->timeoutMaximum};
+      }
+    }
+
+    auto lg = server._peer_to_session.lock();
+    server._peer_to_session->clear();
+    return timeout;
+  }
+#endif
 
   void videoBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
@@ -1939,7 +2064,7 @@ namespace stream {
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
     auto address = session->video.peer.address();
-    session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
+    session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, config::stream.dscp_tagging && session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
     video::capture(session->mail, session->config.monitor, session);
@@ -1960,7 +2085,7 @@ namespace stream {
 
     // Enable local prioritization and QoS tagging on audio traffic if requested by the client
     auto address = session->audio.peer.address();
-    session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+    session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, config::stream.dscp_tagging && session->config.audioQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
     audio::capture(session->mail, session->config.audio, session);
