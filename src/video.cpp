@@ -361,9 +361,9 @@ namespace video {
 
     ~avcodec_encode_session_t() {
 #if LIBAVCODEC_VERSION_MAJOR >= 62
-      // Flush any remaining frames in the encoder. Pre-FFmpeg 8.0 amfenc
-      // busy-spins forever in Drain() when max_b_frames == 0 (Apollo #1588).
-      if (avcodec_ctx && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
+      // Flush any remaining frames in the encoder if the encoder started up (frame_num > 0).
+      // Pre-FFmpeg 8.0 amfenc busy-spins forever in Drain() when max_b_frames == 0 (Apollo #1588).
+      if (avcodec_ctx && avcodec_ctx->frame_num > 0 && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
         packet_raw_avcodec pkt;
         while (avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0);
       }
@@ -2016,7 +2016,7 @@ namespace video {
     auto encode_frame_threshold = std::chrono::nanoseconds(1000ms) * 1000 / config.encodingFramerate;
     auto frame_variation_threshold = encode_frame_threshold / 4;
     auto min_frame_diff = encode_frame_threshold - frame_variation_threshold;
-    BOOST_LOG(info) << "Minimum FPS target set to ~"sv << (minimum_fps_target / 2000) << "fps ("sv << max_frametime * 2 << ")"sv;
+    BOOST_LOG(info) << "Minimum FPS target set to ~"sv << (minimum_fps_target / 1000.0) << "fps ("sv << max_frametime << ")"sv;
     BOOST_LOG(info) << "Encoding Frame threshold: "sv << encode_frame_threshold;
 
     auto shutdown_event = mail->event<bool>(mail::shutdown);
@@ -2071,17 +2071,6 @@ namespace video {
     bool missing_frame_timestamp_warning_logged = false;
 
     while (true) {
-      // Break out of the encoding loop if any of the following are true:
-      // a) The stream is ending
-      // b) Sunshine is quitting
-      // c) The capture side is waiting to reinit and we've encoded at least one frame
-      //
-      // If we have to reinit before we have received any captured frames, we will encode
-      // the blank dummy frame just to let Moonlight know that we're alive.
-      if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
-        break;
-      }
-
       bool requested_idr_frame = false;
 
       while (invalidate_ref_frames_events->peek()) {
@@ -2138,6 +2127,20 @@ namespace video {
         }
       }
 
+      // Break out of the encoding loop if any of the following are true:
+      // a) The stream is ending
+      // b) Sunshine is quitting
+      // c) The capture side is waiting to reinit and we've encoded at least one frame
+      //
+      // If we have to reinit before we have received any captured frames, we will encode
+      // the blank dummy frame just to let Moonlight know that we're alive.
+      //
+      // Ensure that this check occurs as close as possible to the encode call to prevent packets
+      // in flight after encoder teardown.
+      if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
+        break;
+      }
+
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         break;
@@ -2150,6 +2153,10 @@ namespace video {
       }
 #endif
       session->request_normal_frame();
+
+      // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
+      // This is useful for KVM switch scenarios where mouse may disappear during streaming
+      platf::enable_mouse_keys();
     }
   }
 
@@ -2174,6 +2181,8 @@ namespace video {
         display->offset_y,
         config.width,
         config.height,
+        display->env_offset_x,
+        display->env_offset_y,
       },
       display->env_width,
       display->env_height,
