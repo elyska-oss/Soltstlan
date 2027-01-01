@@ -7,6 +7,7 @@
 #include <bitset>
 #include <list>
 #include <thread>
+#include <utility>
 
 // lib includes
 #include <boost/pointer_cast.hpp>
@@ -129,6 +130,18 @@ namespace video {
     };
 
   }  // namespace qsv
+
+  int select_h264_profile(std::string_view encoder_name, const config_t &config, int amd_coder) {
+    if (config.chromaSamplingType == 1) {
+      return AV_PROFILE_H264_HIGH_444_PREDICTIVE;
+    }
+
+    if (encoder_name == "h264_amf"sv && amd_coder == std::to_underlying(amf::coder_e::cavlc)) {
+      return AV_PROFILE_H264_CONSTRAINED_BASELINE;
+    }
+
+    return AV_PROFILE_H264_HIGH;
+  }
 
   util::Either<avcodec_buffer_t, int> dxgi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
   util::Either<avcodec_buffer_t, int> vaapi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
@@ -794,6 +807,7 @@ namespace video {
         {"usage"s, &config::video.amd.amd_usage_hevc},
         {"vbaq"s, &config::video.amd.amd_vbaq},
         {"enforce_hrd"s, &config::video.amd.amd_enforce_hrd},
+        {"max_au_size"s, &config::video.amd.amd_max_au_size},
         {"level"s, [](const config_t &cfg) {
            auto size = cfg.width * cfg.height;
            // For 4K and below, try to use level 5.1 or 5.2 if possible
@@ -834,11 +848,9 @@ namespace video {
         {"vbaq"s, &config::video.amd.amd_vbaq},
         {"coder"s, &config::video.amd.amd_coder},
         {"enforce_hrd"s, &config::video.amd.amd_enforce_hrd},
+        {"max_au_size"s, &config::video.amd.amd_max_au_size},
       },
-      {
-        // SDR-specific options
-        {"profile"s, "high"s},
-      },
+      {},  // SDR-specific options
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
@@ -1617,7 +1629,7 @@ namespace video {
         case 0:
           // 10-bit h264 encoding is not supported by our streaming protocol
           assert(!config.dynamicRange);
-          ctx->profile = (config.chromaSamplingType == 1) ? AV_PROFILE_H264_HIGH_444_PREDICTIVE : AV_PROFILE_H264_HIGH;
+          ctx->profile = select_h264_profile(video_format.name, config, config::video.amd.amd_coder);
           break;
 
         case 1:
