@@ -327,11 +327,14 @@ namespace video {
     avcodec_encode_session_t(avcodec_encode_session_t &&other) noexcept = default;
 
     ~avcodec_encode_session_t() {
-      // Flush any remaining frames in the encoder
-      if (avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
+#if LIBAVCODEC_VERSION_MAJOR >= 62
+      // Flush any remaining frames in the encoder. Pre-FFmpeg 8.0 amfenc
+      // busy-spins forever in Drain() when max_b_frames == 0 (Apollo #1588).
+      if (avcodec_ctx && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
         packet_raw_avcodec pkt;
         while (avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0);
       }
+#endif
 
       // Order matters here because the context relies on the hwdevice still being valid
       avcodec_ctx.reset();
@@ -750,7 +753,9 @@ namespace video {
         {"filler_data"s, false},
         {"forced_idr"s, 1},
         {"latency"s, "lowest_latency"s},
+#if LIBAVCODEC_VERSION_MAJOR >= 62
         {"async_depth"s, 1},
+#endif
         {"skip_frame"s, 0},
         {"log_to_dbg"s, []() {
            return config::sunshine.min_log_level < 2 ? 1 : 0;
@@ -774,7 +779,9 @@ namespace video {
         {"filler_data"s, false},
         {"forced_idr"s, 1},
         {"latency"s, 1},
+#if LIBAVCODEC_VERSION_MAJOR >= 62
         {"async_depth"s, 1},
+#endif
         {"skip_frame"s, 0},
         {"log_to_dbg"s, []() {
            return config::sunshine.min_log_level < 2 ? 1 : 0;
@@ -813,7 +820,9 @@ namespace video {
         {"filler_data"s, false},
         {"forced_idr"s, 1},
         {"latency"s, 1},
+#if LIBAVCODEC_VERSION_MAJOR >= 62
         {"async_depth"s, 1},
+#endif
         {"frame_skipping"s, 0},
         {"log_to_dbg"s, []() {
            return config::sunshine.min_log_level < 2 ? 1 : 0;
