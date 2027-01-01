@@ -553,6 +553,11 @@ namespace platf {
     send_input(i);
   }
 
+  void move_mouse(input_t &input, const touch_port_t &touch_port, int deltaX, int deltaY) {
+    (void) touch_port;
+    move_mouse(input, deltaX, deltaY);
+  }
+
   util::point_t get_mouse_loc(input_t &input) {
     throw std::runtime_error("not implemented yet, has to pass tests");
     // TODO: Tests are failing, something wrong here?
@@ -614,7 +619,8 @@ namespace platf {
     send_input(i);
   }
 
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags) {
+  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags, bool extended) {
+    (void) extended;
     INPUT i {};
     i.type = INPUT_KEYBOARD;
     auto &ki = i.ki;

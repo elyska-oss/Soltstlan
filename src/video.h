@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// standard includes
+#include <string_view>
+
 // local includes
 #include "input.h"
 #include "platform/common.h"
@@ -54,7 +57,31 @@ namespace video {
 
     int encodingFramerate; // Requested display framerate
     bool input_only;
+    int framerateX100 {};  // Optional field for streaming at NTSC or similar rates e.g. 59.94 = 5994
   };
+
+  namespace amf {
+
+    /**
+     * @brief Enumerates supported coder options for the AMF encoder.
+     */
+    enum class coder_e : int {
+      auto_ = 0,  ///< Select the coder based on the H.264 profile.
+      cabac = 1,  ///< CABAC entropy coding.
+      cavlc = 2,  ///< CAVLC entropy coding.
+    };
+
+  }  // namespace amf
+
+  /**
+   * @brief Select the effective FFmpeg H.264 profile for an encoder configuration.
+   *
+   * @param encoder_name FFmpeg encoder name selected for the stream.
+   * @param config Encoding configuration requested by the remote client.
+   * @param amd_coder Configured AMF entropy-coder value.
+   * @return FFmpeg H.264 profile applied to the codec context.
+   */
+  int select_h264_profile(std::string_view encoder_name, const config_t &config, int amd_coder);
 
   platf::mem_type_e map_base_dev_type(AVHWDeviceType type);
   platf::pix_fmt_e map_pix_fmt(AVPixelFormat fmt);
@@ -349,6 +376,30 @@ namespace video {
   extern int active_av1_mode;
   extern bool last_encoder_probe_supported_ref_frames_invalidation;
   extern std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1
+  extern std::array<bool, 3> last_encoder_probe_supported_dynamic_range_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1
+  extern std::array<bool, 3> last_encoder_probe_supported_dynamic_range_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1
+
+  /**
+   * @brief Resolve a client-requested dynamic range against probed encoder capabilities.
+   *
+   * @param encoder Selected encoder and its probed codec capabilities.
+   * @param config Client-requested stream configuration.
+   * @return Effective stream configuration, downgraded to SDR when HDR is unsupported.
+   */
+  config_t resolve_dynamic_range(const encoder_t &encoder, config_t config);
+
+  /**
+   * @brief Clear all published encoder probe results.
+   */
+  void reset_encoder_probe_results();
+
+  /**
+   * @brief Publish the capabilities of a probed encoder for client advertisement.
+   * @details A codec that did not pass its probe publishes no capabilities.
+   *
+   * @param encoder Encoder whose probed codec capabilities should be published.
+   */
+  void record_encoder_probe_results(const encoder_t &encoder);
 
   void capture(
     safe::mail_t mail,
@@ -375,4 +426,25 @@ namespace video {
    * @warning This is only safe to call when there is no client actively streaming.
    */
   int probe_encoders(const std::string &display_override = {}, bool will_retry = false);
+
+  // Several NTSC standard refresh rates are hardcoded here, because their
+  // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could
+  // reduce 29.97 to 2997/100 but this would be slightly wrong. We also include
+  // support for 23.976 film in case someone wants to stream a film at the perfect
+  // framerate.
+  inline AVRational framerateX100_to_rational(const int framerateX100) {
+    if (framerateX100 % 2997 == 0) {
+      // Multiples of NTSC 29.97 e.g. 59.94, 119.88
+      return AVRational {(framerateX100 / 2997) * 30000, 1001};
+    }
+    switch (framerateX100) {
+      case 2397:  // the other weird NTSC framerate, assume these want 23.976 film
+      case 2398:
+        return AVRational {24000, 1001};
+      default:
+        // any other fractional rate can be reduced by ffmpeg. Max is set to 1 << 26 based on docs:
+        // "rational numbers with |num| <= 1<<26 && |den| <= 1<<26 can be recovered exactly from their double representation"
+        return av_d2q((double) framerateX100 / 100.0f, 1 << 26);
+    }
+  }
 }  // namespace video

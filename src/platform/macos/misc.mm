@@ -219,6 +219,10 @@ namespace platf {
     // Unimplemented
   }
 
+  void enable_mouse_keys() {
+    // Nothing to do
+  }
+
   void streaming_will_start() {
     // Nothing to do
   }

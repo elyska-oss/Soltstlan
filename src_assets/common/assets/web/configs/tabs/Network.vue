@@ -162,6 +162,21 @@ const portMapping = computed(() => ['true', 'yes', 'enabled', 'enable', 'on', '1
       <div class="form-text">{{ $t('config.ping_timeout_desc') }}</div>
     </div>
 
+    <!-- Packet Size Limit -->
+    <div class="mb-3">
+      <label for="packetsize" class="form-label">{{ $t('config.packetsize') }}</label>
+      <input type="number" min="0" max="65535" class="form-control" id="packetsize" placeholder="0" v-model="config.packetsize" />
+      <div class="form-text">{{ $t('config.packetsize_desc') }}</div>
+    </div>
+
+    <!-- DSCP Tagging -->
+    <Checkbox class="mb-3"
+              id="dscp_tagging"
+              locale-prefix="config"
+              v-model="config.dscp_tagging"
+              default="true"
+    ></Checkbox>
+
   </div>
 </template>
 

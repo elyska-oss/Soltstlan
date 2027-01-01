@@ -272,6 +272,8 @@ namespace platf {
   struct touch_port_t {
     int offset_x, offset_y;
     int width, height;
+    int env_offset_x {};  ///< Horizontal origin of the full input environment in native desktop coordinates.
+    int env_offset_y {};  ///< Vertical origin of the full input environment in native desktop coordinates.
   };
 
   // These values must match Limelight-internal.h's SS_FF_* constants!
@@ -542,6 +544,8 @@ namespace platf {
 
     // Offsets for when streaming a specific monitor. By default, they are 0.
     int offset_x, offset_y;
+    int env_offset_x {0};  ///< Horizontal origin of the full capture environment in native desktop coordinates.
+    int env_offset_y {0};  ///< Vertical origin of the full capture environment in native desktop coordinates.
     int env_width, env_height;
 
     int width, height;
@@ -562,7 +566,7 @@ namespace platf {
   public:
     virtual int set_sink(const std::string &sink) = 0;
 
-    virtual std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size) = 0;
+    virtual std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous) = 0;
 
     /**
      * @brief Check if the audio sink is available in the system.
@@ -604,6 +608,13 @@ namespace platf {
   // A list of names of displays accepted as display_name with the mem_type_e
   std::vector<std::string> display_names(mem_type_e hwdevice_type);
 
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief Check for KMS capture having no lit display, without opening another capture backend.
+   */
+  bool kms_waiting_for_display();
+#endif
+
   /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
@@ -619,6 +630,8 @@ namespace platf {
     critical  ///< Critical priority
   };
   void adjust_thread_priority(thread_priority_e priority);
+
+  void enable_mouse_keys();
 
   // Allow OS-specific actions to be taken to prepare for streaming
   void streaming_will_start();
@@ -762,11 +775,20 @@ namespace platf {
    */
   util::point_t get_mouse_loc(input_t &input);
   void move_mouse(input_t &input, int deltaX, int deltaY);
+  /**
+   * @brief Retarget the virtual mouse and move it relatively.
+   *
+   * @param input Platform input backend that receives the event.
+   * @param touch_port Desktop and streamed-display bounds for the pointer.
+   * @param deltaX Delta x.
+   * @param deltaY Delta y.
+   */
+  void move_mouse(input_t &input, const touch_port_t &touch_port, int deltaX, int deltaY);
   void abs_mouse(input_t &input, const touch_port_t &touch_port, float x, float y);
   void button_mouse(input_t &input, int button, bool release);
   void scroll(input_t &input, int distance);
   void hscroll(input_t &input, int distance);
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
+  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags, bool extended = false);
   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state);
   void unicode(input_t &input, char *utf8, int size);
 

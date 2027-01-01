@@ -39,6 +39,11 @@ namespace platf {
     platf::mouse::move(raw, deltaX, deltaY);
   }
 
+  void move_mouse(input_t &input, const touch_port_t &touch_port, int deltaX, int deltaY) {
+    (void) touch_port;
+    move_mouse(input, deltaX, deltaY);
+  }
+
   void abs_mouse(input_t &input, const touch_port_t &touch_port, float x, float y) {
     auto raw = (input_raw_t *) input.get();
     platf::mouse::move_abs(raw, touch_port, x, y);
@@ -59,7 +64,8 @@ namespace platf {
     platf::mouse::hscroll(raw, high_res_distance);
   }
 
-  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags) {
+  void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags, bool extended) {
+    (void) extended;
     auto raw = (input_raw_t *) input.get();
     platf::keyboard::update(raw, modcode, release, flags);
   }
