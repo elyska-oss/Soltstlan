@@ -7,9 +7,14 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdint>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <optional>
+#include <ratio>
+#include <utility>
 
 // platform includes
 #include <Audioclient.h>
@@ -22,6 +27,7 @@
 // local includes
 #include "misc.h"
 #include "physical_audio.h"
+#include "silence_pacer.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -436,8 +442,19 @@ namespace platf::audio {
     }
 
   private:
-    std::atomic_bool default_render_device_changed_flag;
+    std::atomic_bool default_render_device_changed_flag {false};
   };
+
+  /**
+   * @brief Convert a WASAPI device period to a wait timeout.
+   *
+   * @param period Device period in 100-nanosecond units.
+   * @return Device period in milliseconds.
+   */
+  REFERENCE_TIME device_period_to_ms(REFERENCE_TIME period) {
+    using reference_time_t = std::chrono::duration<REFERENCE_TIME, std::ratio<1, 10'000'000>>;
+    return std::chrono::ceil<std::chrono::milliseconds>(reference_time_t {period}).count();
+  }
 
   class mic_wasapi_t: public mic_t {
   public:
@@ -446,9 +463,21 @@ namespace platf::audio {
 
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
-        auto capture_result = _fill_buffer();
-        if (capture_result != capture_e::ok) {
+        const auto previous_pos = sample_buf_pos;
+        if (const auto capture_result = _fill_buffer(); capture_result != capture_e::ok && (capture_result != capture_e::timeout || !continuous_audio)) {
           return capture_result;
+        }
+        if (!continuous_audio) {
+          continue;
+        }
+
+        const auto now = silence_pacer_t::clock::now();
+        if (sample_buf_pos != previous_pos) {
+          silence_pacer.audio_captured(now);
+        } else if (silence_pacer.take_due_frame(now)) {
+          // Write silence to sample_buf
+          std::fill_n(sample_buf_pos, sample_size, 0.0f);
+          sample_buf_pos += sample_size;
         }
       }
 
@@ -462,7 +491,7 @@ namespace platf::audio {
       return capture_e::ok;
     }
 
-    int init(std::uint32_t sample_rate, std::uint32_t frame_size, std::uint32_t channels_out) {
+    int init(std::uint32_t sample_rate, std::uint32_t frame_size, std::uint32_t channels_out, bool continuous, device_t capture_device) {
       audio_event.reset(CreateEventA(nullptr, FALSE, FALSE, nullptr));
       if (!audio_event) {
         BOOST_LOG(error) << "Couldn't create Event handle"sv;
@@ -493,7 +522,8 @@ namespace platf::audio {
         return -1;
       }
 
-      auto device = default_device(device_enum);
+      select_capture_device(std::move(capture_device));
+
       if (!device) {
         return -1;
       }
@@ -520,9 +550,11 @@ namespace platf::audio {
         return -1;
       }
 
-      REFERENCE_TIME default_latency;
+      REFERENCE_TIME default_latency {};
       audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      default_latency_ms = device_period_to_ms(default_latency);
+      continuous_audio = continuous;
+      start_silence_pacer(sample_rate, frame_size);
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -568,6 +600,34 @@ namespace platf::audio {
       return 0;
     }
 
+    /**
+     * @brief Start pacing silence for the configured frame size and device period.
+     *
+     * @param sample_rate Audio sample rate in hertz.
+     * @param frame_size Number of samples per channel in each frame.
+     */
+    void start_silence_pacer(std::uint32_t sample_rate, std::uint32_t frame_size) {
+      silence_pacer.start(
+        std::chrono::nanoseconds {std::chrono::seconds {frame_size}} / sample_rate,
+        std::chrono::milliseconds {default_latency_ms * 3},
+        silence_pacer_t::clock::now()
+      );
+    }
+
+    /**
+     * @brief Select the endpoint used by this capture stream.
+     *
+     * @param capture_device Explicit endpoint to capture, or an empty pointer to follow the default endpoint.
+     */
+    void select_capture_device(device_t capture_device) {
+      follows_default_device = !capture_device;
+      if (follows_default_device) {
+        device = default_device(device_enum);
+      } else {
+        device = std::move(capture_device);
+      }
+    }
+
     ~mic_wasapi_t() override {
       if (device_enum) {
         device_enum->UnregisterEndpointNotificationCallback(&endpt_notification);
@@ -604,11 +664,18 @@ namespace platf::audio {
           (*default_endpt_changed_cb)();
         }
 
-        // Reinitialize to pick up the new default device
-        return capture_e::reinit;
+        // Reinitialize to pick up the new default device, unless capture is
+        // pinned to an explicitly requested sink
+        if (follows_default_device) {
+          return capture_e::reinit;
+        }
       }
 
-      status = WaitForSingleObjectEx(audio_event.get(), default_latency_ms, FALSE);
+      auto wait_ms = default_latency_ms;
+      if (continuous_audio) {
+        wait_ms = std::min<REFERENCE_TIME>(wait_ms, silence_pacer.time_until_due(silence_pacer_t::clock::now()).count());
+      }
+      status = WaitForSingleObjectEx(audio_event.get(), wait_ms, FALSE);
       switch (status) {
         case WAIT_OBJECT_0:
           break;
@@ -688,11 +755,14 @@ namespace platf::audio {
     audio_notification_t endpt_notification;
     std::optional<std::function<void()>> default_endpt_changed_cb;
 
-    REFERENCE_TIME default_latency_ms;
+    REFERENCE_TIME default_latency_ms {};
 
     util::buffer_t<float> sample_buf;
-    float *sample_buf_pos;
-    int channels;
+    float *sample_buf_pos {};
+    int channels {};
+    bool continuous_audio {false};
+    silence_pacer_t silence_pacer;
+    bool follows_default_device {true};
 
     HANDLE mmcss_task_handle = nullptr;
   };
@@ -776,11 +846,56 @@ namespace platf::audio {
       return std::nullopt;
     }
 
+    /**
+     * @brief Resolve a sink name to the audio endpoint device it refers to.
+     *
+     * @param sink Sink name, virtual sink descriptor, or device identifier.
+     * @return Endpoint device to capture from, or an empty pointer if the sink couldn't be resolved.
+     */
+    device_t get_sink_device(const std::string &sink) {
+      std::wstring device_id;
+      if (auto virtual_sink_info = extract_virtual_sink_info(sink)) {
+        device_id = virtual_sink_info->first;
+      } else if (auto matched = find_device_id(match_all_fields(from_utf8(sink)))) {
+        device_id = matched->second;
+      } else {
+        return nullptr;
+      }
+
+      device_t device;
+      if (FAILED(device_enum->GetDevice(device_id.c_str(), &device))) {
+        return nullptr;
+      }
+
+      if (DWORD device_state {}; FAILED(device->GetState(&device_state)) || device_state != DEVICE_STATE_ACTIVE) {
+        return nullptr;
+      }
+
+      return device;
+    }
+
     std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous) override {
-      (void) continuous;
       auto mic = std::make_unique<mic_wasapi_t>();
 
-      if (mic->init(sample_rate, frame_size, channels)) {
+      // Prefer the sink that was assigned to this capture session since it accounts
+      // for the priority between virtual and configured sinks.
+      const auto &requested_sink = assigned_sink.empty() ? config::audio.sink : assigned_sink;
+
+      // Capture the requested sink directly instead of relying on it being the default
+      // render device, so that capture keeps working when the default device differs
+      // from the sink or changes during the session.
+      device_t capture_device;
+      if (!requested_sink.empty()) {
+        capture_device = get_sink_device(requested_sink);
+        if (!capture_device) {
+          BOOST_LOG(error) << "Couldn't resolve audio sink ["sv << requested_sink << "] to a capture device"sv;
+          return nullptr;
+        }
+
+        BOOST_LOG(info) << "Capturing audio from sink ["sv << requested_sink << ']';
+      }
+
+      if (mic->init(sample_rate, frame_size, channels, continuous, std::move(capture_device))) {
         return nullptr;
       }
 
@@ -1166,6 +1281,132 @@ namespace platf::audio {
     audio::device_enum_t device_enum;
     std::string assigned_sink;
   };
+
+#ifdef SUNSHINE_TESTS
+  namespace tests {
+    /**
+     * @brief Resolve a sink through the production Windows endpoint lookup.
+     *
+     * @param sink Sink name, virtual sink descriptor, or device identifier.
+     * @param device_enum Device enumerator supplied by the test.
+     * @return `true` when the sink resolves to an active endpoint.
+     */
+    bool sink_device_available(const std::string &sink, IMMDeviceEnumerator *device_enum) {
+      audio_control_t control;
+      device_enum->AddRef();
+      control.device_enum.reset(device_enum);
+      return static_cast<bool>(control.get_sink_device(sink));
+    }
+
+    /**
+     * @brief Exercise microphone creation with controlled assigned and configured sinks.
+     *
+     * @param assigned_sink Sink selected by the shared audio context.
+     * @param configured_sink Sink configured by the user.
+     * @param device_enum Device enumerator supplied by the test.
+     * @return `true` when microphone initialization succeeds.
+     */
+    bool microphone_available(const std::string &assigned_sink, const std::string &configured_sink, IMMDeviceEnumerator *device_enum) {
+      audio_control_t control;
+      device_enum->AddRef();
+      control.device_enum.reset(device_enum);
+      control.assigned_sink = assigned_sink;
+
+      auto previous_configured_sink = std::exchange(config::audio.sink, configured_sink);
+      auto microphone = control.microphone(nullptr, 2, 48000, 240, false);
+      config::audio.sink = std::move(previous_configured_sink);
+      return static_cast<bool>(microphone);
+    }
+
+    /**
+     * @brief Select a default or explicit capture endpoint through the production selection path.
+     *
+     * @param device_enum Device enumerator supplied by the test.
+     * @param capture_device Explicit endpoint, or `nullptr` to select the default endpoint.
+     * @return `true` when capture follows the default endpoint.
+     */
+    bool capture_follows_default_device(IMMDeviceEnumerator *device_enum, IMMDevice *capture_device) {
+      mic_wasapi_t microphone;
+      device_enum->AddRef();
+      microphone.device_enum.reset(device_enum);
+
+      device_t selected_device;
+      if (capture_device) {
+        capture_device->AddRef();
+        selected_device.reset(capture_device);
+      }
+
+      microphone.select_capture_device(std::move(selected_device));
+      return microphone.follows_default_device;
+    }
+
+    /**
+     * @brief Exercise the production default-device-change path without live audio hardware.
+     *
+     * @param follows_default_device Whether the capture follows the default render endpoint.
+     * @param install_callback Whether to install a default-device-change callback.
+     * @param render_device_changed Whether to signal a render rather than capture endpoint change.
+     * @param callback_count Receives the number of callback invocations.
+     * @return Capture result produced after processing the notification.
+     */
+    capture_e simulate_default_device_change(bool follows_default_device, bool install_callback, bool render_device_changed, int &callback_count) {
+      mic_wasapi_t mic;
+      mic.audio_event.reset(CreateEventA(nullptr, FALSE, FALSE, nullptr));
+      mic.default_latency_ms = 0;
+      mic.sample_buf = util::buffer_t<float> {1};
+      mic.sample_buf_pos = std::begin(mic.sample_buf);
+      mic.continuous_audio = false;
+      mic.follows_default_device = follows_default_device;
+
+      if (install_callback) {
+        mic.default_endpt_changed_cb = [&callback_count] {
+          ++callback_count;
+        };
+      }
+
+      mic.endpt_notification.OnDefaultDeviceChanged(
+        render_device_changed ? eRender : eCapture,
+        eConsole,
+        nullptr
+      );
+
+      std::vector<float> sample(1);
+      return mic.sample(sample);
+    }
+
+    /**
+     * @brief Capture continuous audio from an endpoint that never delivers a packet.
+     *
+     * @param device_period Device period reported by WASAPI, in 100-nanosecond units.
+     * @param frame_count Number of 5 ms stereo frames to request.
+     * @return Time taken to deliver the frames, or `std::nullopt` when a frame was not silent.
+     */
+    std::optional<std::chrono::steady_clock::duration> capture_idle_endpoint(std::int64_t device_period, int frame_count) {
+      constexpr std::uint32_t frame_size = SAMPLE_RATE / 200;
+      constexpr int channels = 2;
+
+      mic_wasapi_t mic;
+      mic.audio_event.reset(CreateEventA(nullptr, FALSE, FALSE, nullptr));
+      mic.default_latency_ms = device_period_to_ms(device_period);
+      mic.sample_buf = util::buffer_t<float> {frame_size * 2 * channels};
+      mic.sample_buf_pos = std::begin(mic.sample_buf);
+      mic.continuous_audio = true;
+      mic.start_silence_pacer(SAMPLE_RATE, frame_size);
+      mic.follows_default_device = false;
+
+      const auto start = std::chrono::steady_clock::now();
+      for (int i = 0; i < frame_count; ++i) {
+        std::vector<float> sample(frame_size * channels, 1.0F);
+        if (mic.sample(sample) != capture_e::ok || std::ranges::any_of(sample, [](float value) {
+              return value != 0.0F;
+            })) {
+          return std::nullopt;
+        }
+      }
+      return std::chrono::steady_clock::now() - start;
+    }
+  }  // namespace tests
+#endif
 }  // namespace platf::audio
 
 namespace physical_audio {
