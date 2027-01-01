@@ -109,7 +109,40 @@ namespace input {
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
   // Release the key that was actually injected, even after a mapping change.
   static std::unordered_map<key_press_id_t, uint16_t> key_press {};
+  // Indexed by the Moonlight button ID (BUTTON_LEFT = 1 through BUTTON_X2 = 5); slot 0 is unused.
   static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
+
+#ifdef SUNSHINE_TESTS
+  /**
+   * @brief Return the optional callback for observing queued packet dispatch in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(std::uint32_t)> &input_packet_hook() {
+    static std::function<void(std::uint32_t)> hook;
+    return hook;
+  }
+
+  /**
+   * @brief Return the optional callback for observing input task scheduling in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(std::shared_ptr<input_t>)> &input_task_sink() {
+    static std::function<void(std::shared_ptr<input_t>)> sink;
+    return sink;
+  }
+
+  /**
+   * @brief Return the optional callback for observing mouse button events in tests.
+   *
+   * @return Mutable test callback.
+   */
+  std::function<void(const testing::mouse_button_event_t &)> &mouse_button_sink() {
+    static std::function<void(const testing::mouse_button_event_t &)> sink;
+    return sink;
+  }
+#endif
 
 #ifdef _WIN32
   // Serialize submission with shutdown, never hold this lock while waiting.
@@ -190,8 +223,14 @@ namespace input {
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;
     platf::feedback_queue_t feedback_queue;
 
-    std::list<std::vector<uint8_t>> input_queue;
+    struct queued_packet_t {
+      std::vector<uint8_t> data;
+      crypto::client_grant_t grant;
+    };
+
+    std::list<queued_packet_t> input_queue;
     std::mutex input_queue_lock;
+    bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
 #ifdef _WIN32
     const bool physical {physical_display::enabled()};
     std::atomic_bool closed {};
@@ -557,6 +596,25 @@ namespace input {
     platf::abs_mouse(platf_input, abs_port, tpcoords->first, tpcoords->second);
   }
 
+  void emit_mouse_button(int button, bool release) {
+#ifdef SUNSHINE_TESTS
+    if (const auto &sink = mouse_button_sink(); sink) {
+      sink(testing::mouse_button_event_t {button, release});
+      return;
+    }
+#endif
+    platf::button_mouse(platf_input, button, release);
+  }
+
+  void reset_mouse_buttons() {
+    for (int button = BUTTON_LEFT; button < static_cast<int>(mouse_press.size()); ++button) {
+      if (mouse_press[button]) {
+        emit_mouse_button(button, true);
+        mouse_press[button] = false;
+      }
+    }
+  }
+
   void passthrough(std::shared_ptr<input_t> &input, PNV_MOUSE_BUTTON_PACKET packet) {
     if (!config::input.mouse) {
       return;
@@ -599,7 +657,7 @@ namespace input {
         input->mouse_left_button_timeout = nullptr;
         if (!mouse_press[BUTTON_LEFT]) {
           // Always finish a pending button-up, even during a takeover.
-          platf::button_mouse(platf_input, BUTTON_LEFT, true);
+          emit_mouse_button(BUTTON_LEFT, true);
         }
       };
 
@@ -611,15 +669,15 @@ namespace input {
       button == BUTTON_RIGHT && !release &&
       input->mouse_left_button_timeout
     ) {
-      platf::button_mouse(platf_input, BUTTON_RIGHT, false);
-      platf::button_mouse(platf_input, BUTTON_RIGHT, true);
+      emit_mouse_button(BUTTON_RIGHT, false);
+      emit_mouse_button(BUTTON_RIGHT, true);
 
       mouse_press[BUTTON_RIGHT] = false;
 
       return;
     }
 
-    platf::button_mouse(platf_input, button, release);
+    emit_mouse_button(button, release);
   }
 
   short map_keycode(short keycode) {
@@ -1519,38 +1577,63 @@ namespace input {
   }
 
   /**
-   * @brief Called on a thread pool thread to process an input message.
-   * @param input The input context pointer.
+   * @brief Process a bounded batch of queued packets for one stream.
+   *
+   * @param input Retained stream input state.
    */
-  void passthrough_next_message(std::shared_ptr<input_t> input, crypto::client_grant_t grant) {
-    if (!input->accepting()) {
+  void passthrough_queued_messages(std::shared_ptr<input_t> input);
+
+  /**
+   * @brief Queue one packet-processing task for a stream.
+   *
+   * @param input Retained stream input state.
+   */
+  void schedule_input_packet_task(const std::shared_ptr<input_t> &input) {
+#ifdef SUNSHINE_TESTS
+    if (const auto &sink = input_task_sink(); sink) {
+      sink(input);
       return;
     }
-    // 'entry' backs the 'payload' pointer, so they must remain in scope together
-    std::vector<uint8_t> entry;
+#endif
+    task_pool.push(passthrough_queued_messages, input);
+  }
+
+  /**
+   * @brief Process one queued input packet for a stream.
+   *
+   * @param input Retained stream input state.
+   * @return True if a packet was processed, or false when the stream queue is empty or inactive.
+   */
+  bool passthrough_next_message(std::shared_ptr<input_t> &input) {
+    // 'queued.data' backs the 'payload' pointer, so they must remain in scope together
+    input_t::queued_packet_t queued;
     PNV_INPUT_HEADER payload;
 
     // Lock the input queue while batching, but release it before sending
     // the input to the OS. This avoids potentially lengthy lock contention
     // in the control stream thread while input is being processed by the OS.
     {
-      std::lock_guard<std::mutex> lg(input->input_queue_lock);
+      std::lock_guard lock {input->input_queue_lock};
 
-      // If all entries have already been processed, nothing to do
-      if (input->input_queue.empty()) {
-        return;
+      // If all entries have already been processed or input is paused/closed, release ownership
+      if (!input->accepting() || input->input_queue.empty()) {
+        input->input_task_scheduled = false;
+        return false;
       }
 
       // Pop off the first entry, which we will send
-      entry = input->input_queue.front();
-      payload = (PNV_INPUT_HEADER) entry.data();
+      queued = std::move(input->input_queue.front());
+      payload = (PNV_INPUT_HEADER) queued.data.data();
       input->input_queue.pop_front();
 
       // Try to batch with remaining items on the queue
       auto i = input->input_queue.begin();
       while (i != input->input_queue.end()) {
-        auto batchable_entry = *i;
-        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
+        if (!i->grant.may_stream()) {
+          i = input->input_queue.erase(i);
+          continue;
+        }
+        auto batchable_payload = (PNV_INPUT_HEADER) i->data.data();
 
         auto batch_result = batch(payload, batchable_payload);
         if (batch_result == batch_result_e::terminate_batch) {
@@ -1566,12 +1649,18 @@ namespace input {
       }
     }
 
-    if (!input->accepting() || !grant.may_stream()) {
-      return;
+    if (!input->accepting() || !queued.grant.may_stream()) {
+      return true;
     }
 
     // Print the final input packet
     input::print((void *) payload);
+
+#ifdef SUNSHINE_TESTS
+    if (const auto &hook = input_packet_hook(); hook) {
+      hook(util::endian::little(payload->magic));
+    }
+#endif
 
     // Send the batched input to the OS
     switch (util::endian::little(payload->magic)) {
@@ -1620,6 +1709,31 @@ namespace input {
         passthrough(input, (PSS_CONTROLLER_BATTERY_PACKET) payload);
         break;
     }
+    return true;
+  }
+
+  void passthrough_queued_messages(std::shared_ptr<input_t> input) {
+    // Bound each turn so other task-pool work can run during sustained input.
+    constexpr std::size_t packets_per_task = 32;
+    for (std::size_t processed = 0; processed < packets_per_task; ++processed) {
+      if (!passthrough_next_message(input)) {
+        return;
+      }
+    }
+
+    // Keep ownership until the next task is queued. New packets arriving meanwhile
+    // see input_task_scheduled and do not create a competing worker.
+    bool has_more = false;
+    {
+      std::lock_guard lock {input->input_queue_lock};
+      has_more = input->accepting() && !input->input_queue.empty();
+      if (!has_more) {
+        input->input_task_scheduled = false;
+      }
+    }
+    if (has_more) {
+      schedule_input_packet_task(input);
+    }
   }
 
   /**
@@ -1632,14 +1746,21 @@ namespace input {
       return;
     }
 
+    bool schedule_task = false;
     {
-      std::lock_guard<std::mutex> lg(input->input_queue_lock);
+      std::lock_guard lock {input->input_queue_lock};
       if (!input->accepting()) {
         return;
       }
-      input->input_queue.push_back(std::move(input_data));
+      input->input_queue.push_back(input_t::queued_packet_t {std::move(input_data), grant});
+      if (!input->input_task_scheduled) {
+        input->input_task_scheduled = true;
+        schedule_task = true;
+      }
     }
-    task_pool.push(passthrough_next_message, input, grant);
+    if (schedule_task) {
+      schedule_input_packet_task(input);
+    }
   }
 
   // Runs on the single input worker, alongside dispatch and delayed callbacks.
@@ -1652,12 +1773,7 @@ namespace input {
       // The logical button was released but its OS event was deferred.
       mouse_press[BUTTON_LEFT] = true;
     }
-    for (int button = BUTTON_LEFT; button < mouse_press.size(); ++button) {
-      if (mouse_press[button]) {
-        platf::button_mouse(platf_input, button, true);
-        mouse_press[button] = false;
-      }
-    }
+    reset_mouse_buttons();
     for (const auto &[id, pressed] : key_press) {
       send_key_and_modifiers(pressed, true, flags_from_kpid(id), 0);
     }
@@ -1767,4 +1883,45 @@ namespace input {
 
     return input;
   }
+
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    std::size_t queued_input_packet_count(const std::shared_ptr<input_t> &input) {
+      if (!input) {
+        return 0;
+      }
+      std::lock_guard lock {input->input_queue_lock};
+      return input->input_queue.size();
+    }
+
+    void set_input_packet_hook(std::function<void(std::uint32_t)> hook) {
+      input_packet_hook() = std::move(hook);
+    }
+
+    void set_input_task_sink(std::function<void(std::shared_ptr<input_t>)> sink) {
+      input_task_sink() = std::move(sink);
+    }
+
+    void process_queued_messages(std::shared_ptr<input_t> input) {
+      ::input::passthrough_queued_messages(std::move(input));
+    }
+
+    void set_mouse_button_sink(std::function<void(const mouse_button_event_t &)> sink) {
+      mouse_button_sink() = std::move(sink);
+    }
+
+    void send_mouse_button_packet(std::shared_ptr<input_t> &input, std::uint8_t button, bool release) {
+      NV_MOUSE_BUTTON_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5 : MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+      packet.button = button;
+
+      ::input::passthrough(input, &packet);
+    }
+
+    void release_held_mouse_buttons() {
+      reset_mouse_buttons();
+    }
+  }  // namespace testing
+#endif
 }  // namespace input
