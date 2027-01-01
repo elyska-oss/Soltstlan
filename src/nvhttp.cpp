@@ -9,10 +9,10 @@
 #include <charconv>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <utility>
-#include <string>
 
 // lib includes
 #include <boost/asio/ssl/context.hpp>
@@ -49,6 +49,92 @@
 using namespace std::literals;
 
 namespace nvhttp {
+
+  int probe_until_ready(
+    const std::function<int()> &probe,
+    std::chrono::steady_clock::time_point deadline,
+    std::chrono::milliseconds interval,
+    const probe_wait_t &wait
+  ) {
+    while (!wait.cancelled()) {
+      if (probe() == 0) {
+        return wait.cancelled() ? -1 : 0;
+      }
+      const auto left = std::chrono::floor<std::chrono::milliseconds>(deadline - wait.now());
+      if (left <= 0ms) {
+        return -1;
+      }
+      BOOST_LOG(info) << "No working encoder yet (a display waking up?): trying again"sv;
+      wait.sleep(std::min(interval, left));
+      if (wait.now() > deadline) {
+        return -1;
+      }
+    }
+    return -1;
+  }
+
+  int probe_again_if_display_appeared(const std::function<int()> &probe, const std::function<bool()> &has_display) {
+    const bool display_before = has_display();
+    const int result = probe();
+    if (display_before || !has_display()) {
+      return result;
+    }
+    BOOST_LOG(info) << "A display appeared while probing: probing the encoders again"sv;
+    return probe();
+  }
+
+  int probe_for_stream(
+    const std::function<int()> &probe,
+    const std::function<bool()> &has_display,
+    std::chrono::milliseconds wait_time,
+    std::chrono::milliseconds interval,
+    const probe_wait_t &wait
+  ) {
+    const auto deadline = wait.now() + wait_time;
+    const auto probe_until_deadline = [&probe, &wait, deadline, interval] {
+      return probe_until_ready(probe, deadline, interval, wait);
+    };
+    // No display lookup once Sunshine is shutting down, and no success that a shutdown overtook.
+    const auto check_display = [&wait, &has_display] {
+      return !wait.cancelled() && has_display();
+    };
+    const int result = probe_again_if_display_appeared(probe_until_deadline, check_display);
+    return wait.cancelled() ? -1 : result;
+  }
+
+  /**
+   * @brief Probe the encoders for a stream about to start, giving displays up to 10 seconds to light up.
+   *
+   * A launch or resume request can find a display still waking from power saving or switching inputs.
+   * Retrying for up to 10 seconds lets the display initialize instead of refusing the first request.
+   * Sunshine shutting down ends the wait immediately.
+   *
+   * @param display_override Optional display override forwarded to `video::probe_encoders`.
+   * @param will_retry Forwarded to `video::probe_encoders` when a virtual display fallback remains.
+   * @return 0 once an encoder works, nonzero if none does within the wait or Sunshine is shutting down.
+   */
+  static int probe_encoders_for_stream(const std::string &display_override = {}, bool will_retry = false) {
+    const auto shutdown = mail::man->event<bool>(mail::shutdown);
+    const probe_wait_t wait {
+      .now = std::chrono::steady_clock::now,
+      .sleep = [&shutdown](std::chrono::milliseconds duration) {
+        shutdown->view(duration);
+      },
+      .cancelled = [&shutdown] {
+        // view() reads under the event's lock; peek() does not, and another thread raises this event.
+        return shutdown->view(0ms);
+      },
+    };
+    // Soltstlan prioritizes Windows capture and does not link a Linux DRM KMS waiting helper,
+    // so report a display as present and rely on probe_until_ready() retries.
+    const auto has_display = [] {
+      return true;
+    };
+    const auto probe = [&display_override, will_retry] {
+      return video::probe_encoders(display_override, will_retry);
+    };
+    return probe_for_stream(probe, has_display, 10s, 500ms, wait);
+  }
 
   namespace fs = std::filesystem;
   namespace pt = boost::property_tree;
@@ -957,6 +1043,42 @@ namespace nvhttp {
     return true;
   }
 
+  uint32_t get_codec_mode_flags() {
+    uint32_t codec_mode_flags = SCM_H264;
+    if (video::last_encoder_probe_supported_yuv444_for_codec[0]) {
+      codec_mode_flags |= SCM_H264_HIGH8_444;
+    }
+    if (video::active_hevc_mode >= 2) {
+      codec_mode_flags |= SCM_HEVC;
+      if (video::last_encoder_probe_supported_yuv444_for_codec[1]) {
+        codec_mode_flags |= SCM_HEVC_REXT8_444;
+      }
+    }
+    if (video::active_hevc_mode >= 3) {
+      if (video::last_encoder_probe_supported_dynamic_range_for_codec[1]) {
+        codec_mode_flags |= SCM_HEVC_MAIN10;
+      }
+      if (video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[1]) {
+        codec_mode_flags |= SCM_HEVC_REXT10_444;
+      }
+    }
+    if (video::active_av1_mode >= 2) {
+      codec_mode_flags |= SCM_AV1_MAIN8;
+      if (video::last_encoder_probe_supported_yuv444_for_codec[2]) {
+        codec_mode_flags |= SCM_AV1_HIGH8_444;
+      }
+    }
+    if (video::active_av1_mode >= 3) {
+      if (video::last_encoder_probe_supported_dynamic_range_for_codec[2]) {
+        codec_mode_flags |= SCM_AV1_MAIN10;
+      }
+      if (video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[2]) {
+        codec_mode_flags |= SCM_AV1_HIGH10_444;
+      }
+    }
+    return codec_mode_flags;
+  }
+
   template<class T>
   void serverinfo(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
     print_req<T>(request);
@@ -1038,35 +1160,7 @@ namespace nvhttp {
       tree.put("root.LocalIP", net::addr_to_normalized_string(local_endpoint.address()));
     }
 
-    uint32_t codec_mode_flags = SCM_H264;
-    if (video::last_encoder_probe_supported_yuv444_for_codec[0]) {
-      codec_mode_flags |= SCM_H264_HIGH8_444;
-    }
-    if (video::active_hevc_mode >= 2) {
-      codec_mode_flags |= SCM_HEVC;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[1]) {
-        codec_mode_flags |= SCM_HEVC_REXT8_444;
-      }
-    }
-    if (video::active_hevc_mode >= 3) {
-      codec_mode_flags |= SCM_HEVC_MAIN10;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[1]) {
-        codec_mode_flags |= SCM_HEVC_REXT10_444;
-      }
-    }
-    if (video::active_av1_mode >= 2) {
-      codec_mode_flags |= SCM_AV1_MAIN8;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[2]) {
-        codec_mode_flags |= SCM_AV1_HIGH8_444;
-      }
-    }
-    if (video::active_av1_mode >= 3) {
-      codec_mode_flags |= SCM_AV1_MAIN10;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[2]) {
-        codec_mode_flags |= SCM_AV1_HIGH10_444;
-      }
-    }
-    tree.put("root.ServerCodecModeSupport", codec_mode_flags);
+    tree.put("root.ServerCodecModeSupport", get_codec_mode_flags());
 
     tree.put("root.PairStatus", pair_status);
 
@@ -1243,7 +1337,7 @@ namespace nvhttp {
       if (!proc::proc.virtual_display && physical_display::prepare(session, !first)) {
         if (!first) return true;
         proc::proc.set_display_name(physical_display::capture_name());
-        if (!video::probe_encoders(proc::proc.display_name)) return true;
+        if (!probe_encoders_for_stream(proc::proc.display_name)) return true;
         physical_display::finished();
       }
     } else
@@ -1251,7 +1345,7 @@ namespace nvhttp {
     {
       if (!first || proc::proc.virtual_display) return true;
       display_device::configure_display(config::video, session);
-      if (!video::probe_encoders()) return true;
+      if (!probe_encoders_for_stream()) return true;
     }
     tree.put("root.resume", 0);
     tree.put("root.<xmlattr>.status_code", 503);
