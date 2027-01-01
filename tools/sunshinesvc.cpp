@@ -188,15 +188,16 @@ bool OpenVerifiedLogForRotation(const std::filesystem::path &path, PSECURITY_DES
 }
 
 bool DeleteVerifiedLogHandle(HANDLE file) {
-  FILE_DISPOSITION_INFO disposition {};
-  disposition.DeleteFile = TRUE;
+  // Use aggregate initialization so <windows.h>'s DeleteFile macro cannot collide with the struct member name.
+  FILE_DISPOSITION_INFO disposition {TRUE};
   return SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition)) != 0;
 }
 
 bool RenameVerifiedLogHandle(HANDLE file, const std::wstring &target_name) {
   const std::size_t name_bytes = target_name.size() * sizeof(wchar_t);
   const std::size_t total_bytes = offsetof(FILE_RENAME_INFO, FileName) + name_bytes + sizeof(wchar_t);
-  std::vector<std::byte> buffer(total_bytes);
+  const std::size_t alloc_bytes = total_bytes < sizeof(FILE_RENAME_INFO) ? sizeof(FILE_RENAME_INFO) : total_bytes;
+  std::vector<std::byte> buffer(alloc_bytes);
   auto *rename_info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.data());
   // Never replace an unexpected destination entry, and pass a simple file name
   // with RootDirectory = nullptr so the rename stays strictly inside the
@@ -205,7 +206,7 @@ bool RenameVerifiedLogHandle(HANDLE file, const std::wstring &target_name) {
   rename_info->RootDirectory = nullptr;
   rename_info->FileNameLength = static_cast<DWORD>(name_bytes);
   std::memcpy(rename_info->FileName, target_name.data(), name_bytes + sizeof(wchar_t));
-  return SetFileInformationByHandle(file, FileRenameInfo, rename_info, static_cast<DWORD>(total_bytes)) != 0;
+  return SetFileInformationByHandle(file, FileRenameInfo, rename_info, static_cast<DWORD>(alloc_bytes)) != 0;
 }
 
 bool RotatePrivateLogFiles(const std::filesystem::path &config_dir, PSECURITY_DESCRIPTOR required) {

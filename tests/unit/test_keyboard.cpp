@@ -5,6 +5,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
