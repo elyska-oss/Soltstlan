@@ -86,6 +86,150 @@ INSTANTIATE_TEST_SUITE_P(
   )
 );
 
+/**
+ * @brief Parameterized coverage for resolving requested dynamic range against encoder capabilities.
+ */
+struct DynamicRangeTest: testing::TestWithParam<std::tuple<int, int, int, bool, bool, int>> {};
+
+TEST_P(DynamicRangeTest, Resolve) {
+  const auto &[video_format, chroma_sampling_type, requested_dynamic_range, supports_hdr, supports_yuv444, expected_dynamic_range] = GetParam();
+
+  video::encoder_t encoder {
+    "test"sv,
+    {},
+    {},
+    {},
+    {},
+    0,
+  };
+  encoder.h264.name = "h264_test";
+  encoder.hevc.name = "hevc_test";
+  encoder.av1.name = "av1_test";
+
+  video::config_t config {};
+  config.videoFormat = video_format;
+  config.dynamicRange = requested_dynamic_range;
+  config.chromaSamplingType = chroma_sampling_type;
+
+  auto *codec = &encoder.h264;
+  if (video_format == 1) {
+    codec = &encoder.hevc;
+  } else if (video_format == 2) {
+    codec = &encoder.av1;
+  }
+  (*codec)[video::encoder_t::DYNAMIC_RANGE] = supports_hdr;
+  (*codec)[video::encoder_t::YUV444] = supports_yuv444;
+
+  const auto effective_config = video::resolve_dynamic_range(encoder, config);
+
+  EXPECT_EQ(expected_dynamic_range, effective_config.dynamicRange);
+  EXPECT_EQ(requested_dynamic_range, config.dynamicRange);
+  EXPECT_EQ(video_format, effective_config.videoFormat);
+  EXPECT_EQ(chroma_sampling_type, effective_config.chromaSamplingType);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  DynamicRangeTests,
+  DynamicRangeTest,
+  testing::Values(
+    std::make_tuple(0, 0, 1, false, true, 0),
+    std::make_tuple(0, 1, 1, false, true, 0),
+    std::make_tuple(1, 0, 1, false, true, 0),
+    std::make_tuple(1, 0, 1, true, false, 1),
+    std::make_tuple(2, 1, 1, true, false, 0),
+    std::make_tuple(2, 1, 1, true, true, 1),
+    std::make_tuple(1, 0, 0, false, false, 0)
+  )
+);
+
+/**
+ * @brief Reset the published probe results before and after each test.
+ */
+struct EncoderProbeResultsTest: testing::Test {
+  void SetUp() override {
+    video::reset_encoder_probe_results();
+  }
+
+  void TearDown() override {
+    video::reset_encoder_probe_results();
+  }
+};
+
+TEST_F(EncoderProbeResultsTest, FailedCodecProbeDoesNotPublishCapabilities) {
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, 0};
+  for (auto *codec : {&encoder.h264, &encoder.hevc, &encoder.av1}) {
+    (*codec)[video::encoder_t::PASSED] = false;
+    (*codec)[video::encoder_t::YUV444] = true;
+    (*codec)[video::encoder_t::DYNAMIC_RANGE] = true;
+  }
+
+  video::record_encoder_probe_results(encoder);
+
+  for (std::size_t i = 0; i < 3; ++i) {
+    EXPECT_FALSE(video::last_encoder_probe_supported_yuv444_for_codec[i]) << i;
+    EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_for_codec[i]) << i;
+    EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[i]) << i;
+  }
+}
+
+TEST_F(EncoderProbeResultsTest, SubsequentProbeReplacesPriorResults) {
+  constexpr uint32_t ref_frames_invalidation = 1 << 8;  // Mirrors REF_FRAMES_INVALIDATION in video.cpp.
+  video::encoder_t first {"first"sv, {}, {}, {}, {}, ref_frames_invalidation};
+  for (auto *codec : {&first.h264, &first.hevc, &first.av1}) {
+    (*codec)[video::encoder_t::PASSED] = true;
+    (*codec)[video::encoder_t::YUV444] = true;
+    (*codec)[video::encoder_t::DYNAMIC_RANGE] = true;
+  }
+
+  // The second encoder only supports plain 8-bit 4:2:0 H.264.
+  video::encoder_t second {"second"sv, {}, {}, {}, {}, 0};
+  second.h264[video::encoder_t::PASSED] = true;
+
+  video::record_encoder_probe_results(first);
+  ASSERT_TRUE(video::last_encoder_probe_supported_ref_frames_invalidation);
+  ASSERT_TRUE(video::last_encoder_probe_supported_yuv444_for_codec[1]);
+  ASSERT_TRUE(video::last_encoder_probe_supported_dynamic_range_for_codec[2]);
+  ASSERT_TRUE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[2]);
+
+  video::record_encoder_probe_results(second);
+
+  EXPECT_FALSE(video::last_encoder_probe_supported_ref_frames_invalidation);
+  for (std::size_t i = 0; i < 3; ++i) {
+    EXPECT_FALSE(video::last_encoder_probe_supported_yuv444_for_codec[i]) << i;
+    EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_for_codec[i]) << i;
+    EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[i]) << i;
+  }
+}
+
+TEST_F(EncoderProbeResultsTest, Records10Bit444OnlyWhenBothDynamicRangeAndYuv444Pass) {
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, 0};
+  encoder.h264[video::encoder_t::PASSED] = true;
+  encoder.h264[video::encoder_t::YUV444] = true;
+  encoder.h264[video::encoder_t::DYNAMIC_RANGE] = false;
+
+  encoder.hevc[video::encoder_t::PASSED] = true;
+  encoder.hevc[video::encoder_t::YUV444] = false;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE] = true;
+
+  encoder.av1[video::encoder_t::PASSED] = true;
+  encoder.av1[video::encoder_t::YUV444] = true;
+  encoder.av1[video::encoder_t::DYNAMIC_RANGE] = true;
+
+  video::record_encoder_probe_results(encoder);
+
+  EXPECT_TRUE(video::last_encoder_probe_supported_yuv444_for_codec[0]);
+  EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_for_codec[0]);
+  EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[0]);
+
+  EXPECT_FALSE(video::last_encoder_probe_supported_yuv444_for_codec[1]);
+  EXPECT_TRUE(video::last_encoder_probe_supported_dynamic_range_for_codec[1]);
+  EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[1]);
+
+  EXPECT_TRUE(video::last_encoder_probe_supported_yuv444_for_codec[2]);
+  EXPECT_TRUE(video::last_encoder_probe_supported_dynamic_range_for_codec[2]);
+  EXPECT_TRUE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[2]);
+}
+
 #ifdef _WIN32
 TEST(AmfH264OptionsTest, CoderUsesConfiguredValue) {
   const auto coder_option = std::ranges::find(video::amdvce.h264.common_options, "coder"sv, &video::encoder_t::option_t::name);
