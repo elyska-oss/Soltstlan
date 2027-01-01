@@ -527,6 +527,11 @@ namespace nvhttp {
       launch_session->fps = 60000; // 60fps * 1000 denominator
     }
 
+    // Cap the session resolution up front so downstream consumers (e.g. the display device
+    // configuration that switches the host display mode) target the actual streamed size
+    // instead of the uncapped client request.
+    config::cap_stream_resolution(launch_session->width, launch_session->height);
+
     BOOST_LOG(info) << "Session display mode: "sv << launch_session->width << 'x' << launch_session->height
                     << " at "sv << launch_session->fps << " mHz"sv;
     launch_session->device_name = named_cert_p->name.empty() ? "SoltstlanDisplay"s : named_cert_p->name;

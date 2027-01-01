@@ -72,3 +72,16 @@ TEST(RtspAcceptTest, DoesNotRetryCancelledAccept) {
 TEST(RtspAcceptTest, ShutdownCancelsPendingRetry) {
   EXPECT_TRUE(rtsp_stream::test_shutdown_during_retry());
 }
+
+TEST(RtspAnnounceAttributesTest, DefaultsAndParsesClientRefreshRateX100) {
+  const auto defaulted = rtsp_stream::parse_announce_attributes("a=x-nv-video[0].maxFPS:60\r\n");
+  ASSERT_TRUE(defaulted.contains("x-nv-video[0].clientRefreshRateX100"));
+  EXPECT_EQ(defaulted.at("x-nv-video[0].clientRefreshRateX100"), "0");
+
+  const auto explicit_rate = rtsp_stream::parse_announce_attributes(
+    "a=x-nv-video[0].maxFPS:60\r\n"
+    "a=x-nv-video[0].clientRefreshRateX100:5994\r\n"
+  );
+  ASSERT_TRUE(explicit_rate.contains("x-nv-video[0].clientRefreshRateX100"));
+  EXPECT_EQ(explicit_rate.at("x-nv-video[0].clientRefreshRateX100"), "5994");
+}

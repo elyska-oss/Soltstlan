@@ -1069,6 +1069,7 @@ namespace rtsp_stream {
     args.try_emplace("x-ss-general.encryptionEnabled"sv, "0"sv);
     args.try_emplace("x-ss-video[0].chromaSamplingType"sv, "0"sv);
     args.try_emplace("x-ss-video[0].intraRefresh"sv, "0"sv);
+    args.try_emplace("x-nv-video[0].clientRefreshRateX100"sv, "0"sv);
     return args;
   }
 
@@ -1119,9 +1120,33 @@ namespace rtsp_stream {
       config.videoQosType = util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));
       config.encryptionFlagsEnabled = announced_encryption(args);
 
+      // Limit the packetsize to avoid fragmentation with clients that cannot configure this value
+      if (config::stream.packetsize && config::stream.packetsize < config.packetsize) {
+        if (config::stream.packetsize < config::PACKETSIZE_MIN || config::stream.packetsize > config::PACKETSIZE_MAX) {
+          BOOST_LOG(warning) << "packetsize range: ["sv << config::PACKETSIZE_MIN << "-"sv << config::PACKETSIZE_MAX
+                             << "] invalid value: "sv << config::stream.packetsize;
+        } else {
+          if (config::stream.packetsize < config::PACKETSIZE_SMALL) {
+            BOOST_LOG(info) << "packetsize is small < "sv << config::PACKETSIZE_SMALL << " bytes, reduce bitrate if the stream breaks"sv;
+          } else if (config::stream.packetsize > config::PACKETSIZE_LARGE) {
+            BOOST_LOG(info) << "packetsize is large > "sv << config::PACKETSIZE_LARGE << " bytes, jumbo frames may be used"sv;
+          }
+
+          BOOST_LOG(info) << "packetsize limit: "sv << config.packetsize << " -> "sv << config::stream.packetsize << " bytes"sv;
+          config.packetsize = config::stream.packetsize;
+        }
+      }
+
       config.monitor.height = util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
       config.monitor.width = util::from_view(args.at("x-nv-video[0].clientViewportWd"sv));
-      config.monitor.framerate = util::from_view(args.at("x-nv-video[0].maxFPS"sv));
+
+      // Optionally cap the encode resolution below what the client requested: encoder latency
+      // scales with pixel count, and the capture backend already scales to the encode resolution.
+      config::cap_stream_resolution(config.monitor.width, config.monitor.height);
+
+      const int raw_framerate = util::from_view(args.at("x-nv-video[0].maxFPS"sv));
+      config.monitor.framerate = raw_framerate;
+      config.monitor.framerateX100 = util::from_view(args.at("x-nv-video[0].clientRefreshRateX100"sv));
       config.monitor.bitrate = util::from_view(args.at("x-nv-vqos[0].bw.maximumBitrateKbps"sv));
       config.monitor.slicesPerFrame = util::from_view(args.at("x-nv-video[0].videoEncoderSlicesPerFrame"sv));
       config.monitor.numRefFrames = util::from_view(args.at("x-nv-video[0].maxNumReferenceFrames"sv));
@@ -1131,20 +1156,35 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
 
-      if (config::video.limit_framerate) {
-        config.monitor.encodingFramerate = session.fps;
-      } else {
-        if (config.monitor.framerate > 1000) {
-          config.monitor.encodingFramerate = config.monitor.framerate;
-        } else {
-          config.monitor.encodingFramerate = std::max(0, config.monitor.framerate) * 1000;
-        }
-      }
-
       // When fractional refresh rate requested from client side, it should be well above 1000fps
       // 4000fps is when Warp2 Mode is enabled on the client, requested framerate can be actual * 4
       if (config.monitor.framerate > 4000) {
-        config.monitor.framerate = std::round((float)config.monitor.framerate / 1000);
+        config.monitor.framerate = std::round((float) config.monitor.framerate / 1000);
+      }
+
+      // Validate framerateX100 against the normalized framerate. Some clients (e.g. Moonlight Android)
+      // send the client display's refresh rate as clientRefreshRateX100, which may differ from the
+      // requested streaming framerate. Discard framerateX100 if the derived fps is not within 1% of framerate.
+      if (config.monitor.framerateX100 > 0) {
+        if (config.monitor.framerate <= 0) {
+          config.monitor.framerateX100 = 0;
+        } else {
+          double fps_strict = config.monitor.framerateX100 / 100.0;
+          double ratio = fps_strict / config.monitor.framerate;
+          if (ratio < 0.99 || ratio > 1.01) {
+            config.monitor.framerateX100 = 0;
+          }
+        }
+      }
+
+      if (config::video.limit_framerate) {
+        config.monitor.encodingFramerate = session.fps;
+      } else if (raw_framerate > 1000) {
+        config.monitor.encodingFramerate = raw_framerate;
+      } else if (config.monitor.framerateX100 > 0) {
+        config.monitor.encodingFramerate = config.monitor.framerateX100 * 10;
+      } else {
+        config.monitor.encodingFramerate = std::max(0, raw_framerate) * 1000;
       }
 
       config.monitor.input_only = session.input_only;
