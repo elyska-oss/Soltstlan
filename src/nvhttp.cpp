@@ -63,10 +63,6 @@ namespace nvhttp {
   struct pair_session_t;
 
   crypto::cert_chain_t cert_chain;
-  static std::string one_time_pin;
-  static std::string otp_passphrase;
-  static std::string otp_device_name;
-  static std::chrono::time_point<std::chrono::steady_clock> otp_creation_time;
 
   class SunshineHTTPSServer: public SimpleWeb::ServerBase<SunshineHTTPS> {
   public:
@@ -807,6 +803,12 @@ namespace nvhttp {
     args_t::const_iterator it;
     if (it = args.find("phrase"); it != std::end(args)) {
       if (it->second == "getservercert"sv) {
+        if (args.find("otpauth") != std::end(args)) {
+          tree.put("root.<xmlattr>.status_code", 403);
+          tree.put("root.<xmlattr>.status_message", "OTP pairing is not supported; use PIN pairing.");
+          return;
+        }
+
         // Only one outstanding PIN challenge, including duplicate IDs.
         if (!map_id_sess.empty()) {
           tree.put("root.<xmlattr>.status_code", 409);
@@ -833,37 +835,6 @@ namespace nvhttp {
         sess.async_insert_pin.salt = salt->second;
 
         auto ptr = map_id_sess.emplace(sess.client.uniqueID, std::move(sess)).first;
-
-        auto it = args.find("otpauth");
-        if (it != std::end(args)) {
-          if (one_time_pin.empty() || (std::chrono::steady_clock::now() - otp_creation_time > OTP_EXPIRE_DURATION)) {
-            one_time_pin.clear();
-            otp_passphrase.clear();
-            otp_device_name.clear();
-            tree.put("root.<xmlattr>.status_code", 503);
-            tree.put("root.<xmlattr>.status_message", "OTP auth not available.");
-          } else {
-            auto hash = util::hex(crypto::hash(one_time_pin + ptr->second.async_insert_pin.salt + otp_passphrase), true);
-
-            if (hash.to_string_view() == it->second) {
-
-              if (!otp_device_name.empty()) {
-                ptr->second.client.name = std::move(otp_device_name);
-              }
-
-              getservercert(ptr->second, tree, one_time_pin);
-
-              one_time_pin.clear();
-              otp_passphrase.clear();
-              otp_device_name.clear();
-              return;
-            }
-          }
-
-          // Always return positive, attackers will fail in the next steps.
-          getservercert(ptr->second, tree, crypto::rand(16));
-          return;
-        }
 
         if (config::sunshine.flags[config::flag::PIN_STDIN]) {
           std::string pin;
@@ -1920,20 +1891,6 @@ namespace nvhttp {
     tcp.join();
     std::lock_guard lock(pairing_mutex);
     map_id_sess.clear();
-  }
-
-  std::string request_otp(const std::string& passphrase, const std::string& deviceName) {
-    std::lock_guard lock(pairing_mutex);
-    if (passphrase.size() < 4) {
-      return "";
-    }
-
-    one_time_pin = crypto::rand_alphabet(4, "0123456789"sv);
-    otp_passphrase = passphrase;
-    otp_device_name = deviceName;
-    otp_creation_time = std::chrono::steady_clock::now();
-
-    return one_time_pin;
   }
 
   bool

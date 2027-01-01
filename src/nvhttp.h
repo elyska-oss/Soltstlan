@@ -53,8 +53,6 @@ namespace nvhttp {
    */
   constexpr auto PORT_HTTPS = -5;
 
-  constexpr auto OTP_EXPIRE_DURATION = 180s;
-
   /**
    * @brief Start the nvhttp server.
    * @examples
@@ -205,8 +203,6 @@ namespace nvhttp {
 
   nlohmann::json pending_pin();
   bool pin(std::string pin, std::string name, std::string_view request_id);
-
-  std::string request_otp(const std::string& passphrase, const std::string& deviceName);
 
   /**
    * @brief Remove single client.
