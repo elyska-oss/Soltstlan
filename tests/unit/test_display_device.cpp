@@ -4,10 +4,16 @@
  */
 #include "../tests_common.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <display_device/settings_manager_interface.h>
+#include <display_device/settings_persistence_interface.h>
 #include <format>
+#include <mutex>
 #include <src/config.h>
 #include <src/display_device.h>
 #include <src/rtsp.h>
+#include <thread>
 
 namespace {
   using config_option_e = config::video_t::dd_t::config_option_e;
@@ -509,4 +515,156 @@ namespace {
       EXPECT_EQ(parsed_config.m_refresh_rate, expected_refresh_rate ? std::make_optional(display_device::FloatingPoint {*expected_refresh_rate}) : std::nullopt);
     }
   }
+
+  /**
+   * @brief Settings manager that reports success while a dock display's original settings are still saved.
+   *
+   * The first revert, while the dock is unplugged, stores the pending record and returns success.
+   * Redocking makes the next revert clear that record, which is the library's signal that the restore finished.
+   */
+  class redock_settings_manager_t: public display_device::SettingsManagerInterface {
+  public:
+    explicit redock_settings_manager_t(std::shared_ptr<display_device::SettingsPersistenceInterface> persistence):
+        persistence {std::move(persistence)} {}
+
+    [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
+      std::lock_guard lock {mutex};
+      return devices;
+    }
+
+    [[nodiscard]] std::string getDisplayName(const std::string &device_id) const override {
+      return device_id;
+    }
+
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &) override {
+      return ApplyResult::Ok;
+    }
+
+    [[nodiscard]] RevertResult revertSettings() override {
+      std::lock_guard lock {mutex};
+      ++revert_calls;
+      if (keep_pending) {
+        pending_saved = persistence->store({1});
+        return RevertResult::Ok;
+      }
+
+      pending_saved = !persistence->clear();
+      hdr_restored = !pending_saved;
+      restored.notify_all();
+      return RevertResult::Ok;
+    }
+
+    [[nodiscard]] bool resetPersistence() override {
+      std::lock_guard lock {mutex};
+      return persistence->clear();
+    }
+
+    void redock(display_device::EnumeratedDeviceList next) {
+      std::lock_guard lock {mutex};
+      keep_pending = false;
+      devices = std::move(next);
+    }
+
+    void set_keep_pending(const bool pending) {
+      std::lock_guard lock {mutex};
+      keep_pending = pending;
+    }
+
+    struct progress_t {
+      int revert_calls {0};
+      bool pending_saved {false};
+      bool hdr_restored {false};
+    };
+
+    [[nodiscard]] progress_t progress() const {
+      std::lock_guard lock {mutex};
+      return {revert_calls, pending_saved, hdr_restored};
+    }
+
+    template<class Rep, class Period>
+    [[nodiscard]] bool wait_for_hdr_restore(const std::chrono::duration<Rep, Period> &timeout) {
+      std::unique_lock lock {mutex};
+      return restored.wait_for(lock, timeout, [this]() {
+        return hdr_restored;
+      });
+    }
+
+  private:
+    std::condition_variable restored;
+    std::shared_ptr<display_device::SettingsPersistenceInterface> persistence;
+    display_device::EnumeratedDeviceList devices {
+      {.m_device_id = "panel", .m_friendly_name = "Panel"}
+    };
+    int revert_calls {0};
+    bool keep_pending {true};
+    bool pending_saved {false};
+    bool hdr_restored {false};
+    mutable std::mutex mutex;
+  };
+
+  class display_device_revert_guard_t {
+  public:
+    ~display_device_revert_guard_t() {
+      display_device::test_reset_display_device();
+    }
+  };
+
+  using namespace std::chrono_literals;
+
+  bool wait_until_revert_stops() {
+    for (int attempt {0}; attempt < 50 && display_device::test_revert_retry_is_scheduled(); ++attempt) {
+      std::this_thread::sleep_for(5ms);
+    }
+    return !display_device::test_revert_retry_is_scheduled();
+  }
 }  // namespace
+
+using namespace std::chrono_literals;
+
+TEST(DisplayDeviceRevert, CompletedRevertStopsTheRetryLoop) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(30ms);
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<redock_settings_manager_t>(persistence)};
+  manager->set_keep_pending(false);
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  display_device::revert_configuration();
+
+  const auto completed {manager_ptr->progress()};
+  EXPECT_EQ(completed.revert_calls, 1);
+  EXPECT_TRUE(completed.hdr_restored);
+  EXPECT_TRUE(wait_until_revert_stops());
+}
+
+TEST(DisplayDeviceRevert, RedockRestoresPendingSettings) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::test_set_retry_interval(30ms);
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<redock_settings_manager_t>(persistence)};
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  display_device::revert_configuration();
+
+  EXPECT_TRUE(display_device::test_revert_retry_is_scheduled());
+  const auto pending {manager_ptr->progress()};
+  EXPECT_EQ(pending.revert_calls, 1);
+  EXPECT_TRUE(pending.pending_saved);
+  EXPECT_FALSE(pending.hdr_restored);
+
+  // The dock is still absent, so later checks must not treat the pending recovery as finished.
+  std::this_thread::sleep_for(80ms);
+  EXPECT_EQ(manager_ptr->progress().revert_calls, 1);
+  EXPECT_TRUE(display_device::test_revert_retry_is_scheduled());
+
+  manager_ptr->redock({
+    {.m_device_id = "panel", .m_friendly_name = "Panel"},
+    {.m_device_id = "dock", .m_friendly_name = "Dock"},
+  });
+
+  ASSERT_TRUE(manager_ptr->wait_for_hdr_restore(2s));
+  EXPECT_GE(manager_ptr->progress().revert_calls, 2);
+  EXPECT_TRUE(wait_until_revert_stops());
+}
