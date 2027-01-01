@@ -49,7 +49,7 @@ Keep secrets out of command lines, configuration values and application output. 
 
 1. Log out, clear the relevant browser site data, stop streaming and uninstall Soltstlan. Confirm that the host and service have stopped. Ordinary and silent uninstalls retain data for reinstallation.
 2. If you no longer need this host, review its [state files](architecture.md#startup-and-state) before removing them. The default directory is `%ProgramFiles%\Soltstlan\soltstlan-config`. It contains the host identity, private key, administrator credential state, pairings, applications and display settings. Losing this identity requires pairing clients again.
-3. Review `soltstlan.log` and `soltstlan.log.backup` in the configuration directory and `soltstlan-service.log` in the service temporary directory (usually `%SystemRoot%\Temp`). Check custom file paths, application output, exported diagnostics and backups separately. Older logs can contain full commands and secrets. Rotate any exposed credentials or tokens.
+3. Review `soltstlan.log`, rotated logs `soltstlan.log.1` through `soltstlan.log.5` (and any legacy `soltstlan.log.backup`), plus `soltstlan-service.log` (and its `.1` through `.5` rotated logs) in the configuration directory and any legacy `soltstlan-service.log` in the service temporary directory (usually `%SystemRoot%\Temp`). Check custom file paths, application output, exported diagnostics and backups separately. Older logs can contain full commands and secrets. Rotate any exposed credentials or tokens.
 4. Remove only data you have confirmed belongs to this retired host. Leave other installations, shared drivers and shared certificates intact.
 
 ## Permission matrix

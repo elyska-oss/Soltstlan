@@ -54,4 +54,52 @@ namespace {
     EXPECT_FALSE(config::security::merge_web_config(existing, {{"sunshine_name", "host\r\ncert = other"}}));
     EXPECT_FALSE(config::security::merge_web_config(existing, {{"keybindings", "[] allow_elevated_commands = enabled"}}));
   }
+
+  TEST(WebConfig, CapsStreamResolutionAndAppliesUpstreamNetworkAndCaptureOptions) {
+    const auto original_video = config::video;
+    const auto original_stream = config::stream;
+    const auto original_input = config::input;
+    const auto original_audio = config::audio;
+    const auto original_nvhttp = config::nvhttp;
+    const auto original_sunshine = config::sunshine;
+
+    config::stream.file_apps = SUNSHINE_SOURCE_DIR "/tests/unit/test_web_config.cpp";
+    config::video.max_stream_width = 0;
+    config::video.max_stream_height = 0;
+    config::apply_config_for_test(
+      "max_stream_resolution = 2560x1440\n"
+      "fec_percentage = 0\n"
+      "packetsize = 1346\n"
+      "dscp_tagging = disabled\n"
+      "fp16_sdr_gamma_encoded = enabled\n"
+      "key_rightalt_to_key_win = enabled\n"
+    );
+
+    EXPECT_EQ(config::video.max_stream_width, 2560);
+    EXPECT_EQ(config::video.max_stream_height, 1440);
+    EXPECT_EQ(config::stream.fec_percentage, 0);
+    EXPECT_EQ(config::stream.packetsize, 1346);
+    EXPECT_FALSE(config::stream.dscp_tagging);
+    EXPECT_TRUE(config::video.fp16_sdr_gamma_encoded);
+    EXPECT_TRUE(config::input.key_rightalt_to_key_win);
+
+    int width = 5120;
+    int height = 2880;
+    EXPECT_TRUE(config::cap_stream_resolution(width, height));
+    EXPECT_EQ(width, 2560);
+    EXPECT_EQ(height, 1440);
+
+    int small_width = 1920;
+    int small_height = 1080;
+    EXPECT_FALSE(config::cap_stream_resolution(small_width, small_height));
+    EXPECT_EQ(small_width, 1920);
+    EXPECT_EQ(small_height, 1080);
+
+    config::video = original_video;
+    config::stream = original_stream;
+    config::input = original_input;
+    config::audio = original_audio;
+    config::nvhttp = original_nvhttp;
+    config::sunshine = original_sunshine;
+  }
 }  // namespace

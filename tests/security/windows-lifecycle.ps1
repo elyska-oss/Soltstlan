@@ -167,8 +167,8 @@ function Assert-StartupLogPrivacy {
             throw "Startup exposed a configuration value at $level"
         }
     }
-    if (!(Test-Path -LiteralPath "$log.backup") -or
-        (Select-String -Quiet -SimpleMatch 'private-fixture-' -LiteralPath "$log.backup")) {
+    if (!(Test-Path -LiteralPath "$log.1") -or
+        (Select-String -Quiet -SimpleMatch 'private-fixture-' -LiteralPath "$log.1")) {
         throw 'Missing or unsafe rotated log'
     }
 }

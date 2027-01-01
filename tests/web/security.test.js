@@ -187,3 +187,37 @@ test('encrypted video batching counts the encryption prefix and avoids Windows V
   assert.ok(sendBatch.includes('std::array<WSABUF'));
   assert.doesNotMatch(sendBatch, /WSABUF bufs\[/);
 });
+
+test('log rotation refuses symlinks/reparse points and Windows lifecycle checks .1', () => {
+  const loggingHeader = read('src/logging.h');
+  const loggingSource = read('src/logging.cpp');
+  const svc = read('tools/sunshinesvc.cpp');
+  const lifecycle = read('tests/security/windows-lifecycle.ps1');
+  assert.ok(loggingHeader.includes('symlink_status('));
+  assert.ok(loggingHeader.includes('is_windows_reparse_point('));
+  assert.ok(loggingSource.includes('is_safe_log_target('));
+  assert.ok(svc.includes('RotatePrivateLogFiles'));
+  assert.ok(svc.includes('FILE_FLAG_OPEN_REPARSE_POINT'));
+  assert.ok(lifecycle.includes('"$log.1"'));
+  assert.doesNotMatch(lifecycle, /"\$log\.backup"/);
+});
+
+test('new upstream Web UI settings have matching English and Chinese locales', () => {
+  const en = JSON.parse(read('src_assets/common/assets/web/public/assets/locale/en.json'));
+  const zh = JSON.parse(read('src_assets/common/assets/web/public/assets/locale/zh.json'));
+  for (const key of [
+    'amd_max_au_size',
+    'amd_max_au_size_desc',
+    'dscp_tagging',
+    'dscp_tagging_desc',
+    'fp16_sdr_gamma_encoded',
+    'fp16_sdr_gamma_encoded_desc',
+    'max_stream_resolution',
+    'max_stream_resolution_desc',
+    'packetsize',
+    'packetsize_desc',
+  ]) {
+    assert.ok(en.config[key], `missing en.json config.${key}`);
+    assert.ok(zh.config[key], `missing zh.json config.${key}`);
+  }
+});
