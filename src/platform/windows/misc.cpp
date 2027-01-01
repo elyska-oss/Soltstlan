@@ -3,6 +3,7 @@
  * @brief Miscellaneous definitions for Windows.
  */
 // standard includes
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cwchar>
@@ -14,6 +15,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <vector>
 
 #ifndef BOOST_PROCESS_VERSION
  #define BOOST_PROCESS_VERSION 1
@@ -1288,7 +1290,16 @@ namespace platf {
   // Use UDP segmentation offload if it is supported by the OS. If the NIC is capable, this will use
   // hardware acceleration to reduce CPU usage. Support for USO was introduced in Windows 10 20H1.
   bool send_batch(batched_send_info_t &send_info) {
-    WSAMSG msg;
+    const size_t msg_size = send_info.header_size + send_info.payload_size;
+    if (send_info.block_count == 0 || msg_size == 0) {
+      return true;
+    }
+
+    constexpr size_t max_uso_bytes = 65507;
+    constexpr size_t max_uso_segments = 64;
+    const size_t seg_max = std::min(max_uso_segments, std::max<size_t>(1, max_uso_bytes / msg_size));
+
+    WSAMSG msg {};
 
     // Convert the target address into a SOCKADDR
     SOCKADDR_IN taddr_v4;
@@ -1305,46 +1316,14 @@ namespace platf {
       msg.namelen = sizeof(taddr_v4);
     }
 
-    auto const max_bufs_per_msg = send_info.payload_buffers.size() + (send_info.headers ? 1 : 0);
-
-    WSABUF bufs[(send_info.headers ? send_info.block_count : 1) * max_bufs_per_msg];
-    DWORD bufcount = 0;
-    if (send_info.headers) {
-      // Interleave buffers for headers and payloads
-      for (auto i = 0; i < send_info.block_count; i++) {
-        bufs[bufcount].buf = (char *) &send_info.headers[(send_info.block_offset + i) * send_info.header_size];
-        bufs[bufcount].len = send_info.header_size;
-        bufcount++;
-        auto payload_desc = send_info.buffer_for_payload_offset((send_info.block_offset + i) * send_info.payload_size);
-        bufs[bufcount].buf = (char *) payload_desc.buffer;
-        bufs[bufcount].len = send_info.payload_size;
-        bufcount++;
-      }
-    } else {
-      // Translate buffer descriptors into WSABUFs
-      auto payload_offset = send_info.block_offset * send_info.payload_size;
-      auto payload_length = payload_offset + (send_info.block_count * send_info.payload_size);
-      while (payload_offset < payload_length) {
-        auto payload_desc = send_info.buffer_for_payload_offset(payload_offset);
-        bufs[bufcount].buf = (char *) payload_desc.buffer;
-        bufs[bufcount].len = std::min(payload_desc.size, payload_length - payload_offset);
-        payload_offset += bufs[bufcount].len;
-        bufcount++;
-      }
-    }
-
-    msg.lpBuffers = bufs;
-    msg.dwBufferCount = bufcount;
-    msg.dwFlags = 0;
-
     // At most, one DWORD option and one PKTINFO option
     char cmbuf[WSA_CMSG_SPACE(sizeof(DWORD)) + std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))] = {};
-    ULONG cmbuflen = 0;
+    ULONG pktinfo_cmbuflen = 0;
 
     msg.Control.buf = cmbuf;
     msg.Control.len = sizeof(cmbuf);
 
-    auto cm = WSA_CMSG_FIRSTHDR(&msg);
+    auto pktinfo_cm = WSA_CMSG_FIRSTHDR(&msg);
     if (send_info.source_address.is_v6()) {
       IN6_PKTINFO pktInfo;
 
@@ -1352,12 +1331,12 @@ namespace platf {
       pktInfo.ipi6_addr = saddr_v6.sin6_addr;
       pktInfo.ipi6_ifindex = 0;
 
-      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
+      pktinfo_cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
 
-      cm->cmsg_level = IPPROTO_IPV6;
-      cm->cmsg_type = IPV6_PKTINFO;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
-      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
+      pktinfo_cm->cmsg_level = IPPROTO_IPV6;
+      pktinfo_cm->cmsg_type = IPV6_PKTINFO;
+      pktinfo_cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
+      memcpy(WSA_CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
     } else {
       IN_PKTINFO pktInfo;
 
@@ -1365,29 +1344,91 @@ namespace platf {
       pktInfo.ipi_addr = saddr_v4.sin_addr;
       pktInfo.ipi_ifindex = 0;
 
-      cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
+      pktinfo_cmbuflen += WSA_CMSG_SPACE(sizeof(pktInfo));
 
-      cm->cmsg_level = IPPROTO_IP;
-      cm->cmsg_type = IP_PKTINFO;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
-      memcpy(WSA_CMSG_DATA(cm), &pktInfo, sizeof(pktInfo));
+      pktinfo_cm->cmsg_level = IPPROTO_IP;
+      pktinfo_cm->cmsg_type = IP_PKTINFO;
+      pktinfo_cm->cmsg_len = WSA_CMSG_LEN(sizeof(pktInfo));
+      memcpy(WSA_CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
     }
 
-    if (send_info.block_count > 1) {
-      cmbuflen += WSA_CMSG_SPACE(sizeof(DWORD));
+    auto uso_cm = WSA_CMSG_NXTHDR(&msg, pktinfo_cm);
+    uso_cm->cmsg_level = IPPROTO_UDP;
+    uso_cm->cmsg_type = UDP_SEND_MSG_SIZE;
+    uso_cm->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
+    *((DWORD *) WSA_CMSG_DATA(uso_cm)) = static_cast<DWORD>(msg_size);
+    const ULONG uso_cmbuflen = pktinfo_cmbuflen + WSA_CMSG_SPACE(sizeof(DWORD));
 
-      cm = WSA_CMSG_NXTHDR(&msg, cm);
-      cm->cmsg_level = IPPROTO_UDP;
-      cm->cmsg_type = UDP_SEND_MSG_SIZE;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
-      *((DWORD *) WSA_CMSG_DATA(cm)) = send_info.header_size + send_info.payload_size;
+    std::array<WSABUF, max_uso_segments * 2> stack_bufs;
+    std::vector<WSABUF> heap_bufs;
+    const size_t max_bufs_needed = send_info.headers ? (std::min(seg_max, send_info.block_count) * 2) : send_info.payload_buffers.size();
+    WSABUF *bufs = stack_bufs.data();
+    if (max_bufs_needed > stack_bufs.size()) {
+      heap_bufs.resize(max_bufs_needed);
+      bufs = heap_bufs.data();
     }
 
-    msg.Control.len = cmbuflen;
+    size_t seg_index = 0;
+    while (seg_index < send_info.block_count) {
+      const size_t segs_in_batch = std::min(send_info.block_count - seg_index, seg_max);
+      DWORD bufcount = 0;
+      if (send_info.headers) {
+        // Interleave buffers for headers and payloads
+        for (size_t i = 0; i < segs_in_batch; i++) {
+          bufs[bufcount].buf = (char *) &send_info.headers[(send_info.block_offset + seg_index + i) * send_info.header_size];
+          bufs[bufcount].len = static_cast<ULONG>(send_info.header_size);
+          bufcount++;
+          auto payload_desc = send_info.buffer_for_payload_offset((send_info.block_offset + seg_index + i) * send_info.payload_size);
+          bufs[bufcount].buf = (char *) payload_desc.buffer;
+          bufs[bufcount].len = static_cast<ULONG>(send_info.payload_size);
+          bufcount++;
+        }
+      } else {
+        // Translate buffer descriptors into WSABUFs
+        auto payload_offset = (send_info.block_offset + seg_index) * send_info.payload_size;
+        auto payload_length = payload_offset + (segs_in_batch * send_info.payload_size);
+        while (payload_offset < payload_length) {
+          auto payload_desc = send_info.buffer_for_payload_offset(payload_offset);
+          bufs[bufcount].buf = (char *) payload_desc.buffer;
+          bufs[bufcount].len = static_cast<ULONG>(std::min(payload_desc.size, payload_length - payload_offset));
+          payload_offset += bufs[bufcount].len;
+          bufcount++;
+        }
+      }
 
-    // If USO is not supported, this will fail and the caller will fall back to unbatched sends.
-    DWORD bytes_sent;
-    return WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+      msg.lpBuffers = bufs;
+      msg.dwBufferCount = bufcount;
+      msg.dwFlags = 0;
+      msg.Control.len = segs_in_batch > 1 ? uso_cmbuflen : pktinfo_cmbuflen;
+
+      // If USO is not supported on the first chunk, fail so the caller falls back to unbatched sends.
+      DWORD bytes_sent;
+      if (WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) == SOCKET_ERROR) {
+        if (seg_index == 0) {
+          return false;
+        }
+        // Finish the remaining packets unbatched without resending earlier chunks.
+        for (size_t i = seg_index; i < send_info.block_count; i++) {
+          auto payload_desc = send_info.buffer_for_payload_offset((send_info.block_offset + i) * send_info.payload_size);
+          auto single = send_info_t {
+            send_info.headers ? &send_info.headers[(send_info.block_offset + i) * send_info.header_size] : nullptr,
+            send_info.header_size,
+            payload_desc.buffer,
+            send_info.payload_size,
+            send_info.native_socket,
+            send_info.target_address,
+            send_info.target_port,
+            send_info.source_address,
+          };
+          platf::send(single);
+        }
+        return true;
+      }
+
+      seg_index += segs_in_batch;
+    }
+
+    return true;
   }
 
   bool send(send_info_t &send_info) {

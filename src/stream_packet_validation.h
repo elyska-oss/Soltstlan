@@ -107,4 +107,39 @@ namespace stream {
 
     return payload.subspan(4, static_cast<std::size_t>(length));
   }
+
+  // Maximum IPv4 UDP payload (65535 - 20 IP - 8 UDP), staying strictly under
+  // Windows' 64 KiB WSASendMsg / USO limit even when video encryption adds a prefix.
+  inline constexpr std::size_t MAX_UDP_BATCH_BYTES = 65507;
+  inline constexpr std::size_t MAX_UDP_BATCH_PACKETS = 64;
+
+  constexpr std::size_t video_wire_block_size(std::size_t blocksize, std::size_t prefixsize) {
+    return blocksize + prefixsize;
+  }
+
+  constexpr std::size_t video_send_batch_size(std::size_t blocksize, std::size_t prefixsize) {
+    const auto wire_size = video_wire_block_size(blocksize, prefixsize);
+    if (wire_size == 0) {
+      return 1;
+    }
+
+    const auto by_bytes = MAX_UDP_BATCH_BYTES / wire_size;
+    if (by_bytes == 0) {
+      return 1;
+    }
+
+    return by_bytes < MAX_UDP_BATCH_PACKETS ? by_bytes : MAX_UDP_BATCH_PACKETS;
+  }
+
+  constexpr std::size_t video_ratecontrol_packets_per_ms(std::size_t blocksize, std::size_t prefixsize) {
+    const auto wire_size = video_wire_block_size(blocksize, prefixsize);
+    if (wire_size == 0) {
+      return 1;
+    }
+
+    // Target roughly 80% of 1 Gbps (100,000 bytes/ms).
+    constexpr std::size_t target_bytes_per_ms = 1'000'000'000ULL * 80 / 100 / 1000 / 8;
+    const auto packets = target_bytes_per_ms / wire_size;
+    return packets > 0 ? packets : 1;
+  }
 }  // namespace stream

@@ -150,6 +150,20 @@ namespace {
     assert(compute_warp_factor(240, 60000) == 4);
     assert(compute_warp_factor(INT_MAX, INT_MAX) == 1000);
   }
+
+  void check_video_batch_bounds() {
+    assert(stream::video_send_batch_size(1408, 0) == 46);
+    assert(stream::video_send_batch_size(1408, 32) == 45);
+    assert(stream::video_send_batch_size(1408, 32) * stream::video_wire_block_size(1408, 32) <= stream::MAX_UDP_BATCH_BYTES);
+    assert(stream::video_send_batch_size(1040, 32) == 61);
+    assert(stream::video_send_batch_size(1040, 32) * stream::video_wire_block_size(1040, 32) <= stream::MAX_UDP_BATCH_BYTES);
+    assert(stream::video_send_batch_size(512, 0) == 64);
+    assert(stream::video_send_batch_size(70000, 32) == 1);
+    assert(stream::video_send_batch_size(0, 0) == 1);
+    assert(stream::video_ratecontrol_packets_per_ms(1408, 0) == 71);
+    assert(stream::video_ratecontrol_packets_per_ms(1408, 32) == 69);
+    assert(stream::video_ratecontrol_packets_per_ms(0, 0) == 1);
+  }
 }  // namespace
 
 int main() {
@@ -160,4 +174,5 @@ int main() {
   check_setup_targets();
   check_rtsp_framing();
   check_warp_factor();
+  check_video_batch_bounds();
 }
