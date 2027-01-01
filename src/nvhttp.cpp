@@ -241,6 +241,24 @@ namespace nvhttp {
     }
   }
 
+  bool evict_abandoned_pair_session_locked(const std::string &unique_id, std::string_view peer_address) {
+    const auto sess_it = map_id_sess.find(unique_id);
+    if (sess_it == map_id_sess.end() ||
+        sess_it->second.last_phase == PAIR_PHASE::NONE ||
+        sess_it->second.peer_address != peer_address) {
+      return false;
+    }
+
+    map_id_sess.erase(sess_it);
+    return true;
+  }
+
+  bool evict_abandoned_pair_session(const std::string &unique_id, std::string_view peer_address) {
+    std::lock_guard lock(pairing_mutex);
+    expire_pairing();
+    return evict_abandoned_pair_session_locked(unique_id, peer_address);
+  }
+
   client_t client_root;
   std::atomic<uint32_t> session_id_counter;
 
@@ -255,6 +273,17 @@ namespace nvhttp {
   std::vector<crypto::p_named_cert_t> take_paired_clients_for_test() {
     cert_chain.clear();
     return std::exchange(client_root.named_devices, {});
+  }
+
+  void reset_pairing_sessions_for_test() {
+    std::lock_guard lock(pairing_mutex);
+    map_id_sess.clear();
+  }
+
+  bool has_pairing_session_for_test(const std::string &unique_id) {
+    std::lock_guard lock(pairing_mutex);
+    expire_pairing();
+    return map_id_sess.contains(unique_id);
   }
 #endif
 
@@ -890,6 +919,7 @@ namespace nvhttp {
     }
 
     auto uniqID {get_arg(args, "uniqueid")};
+    const auto peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
 
     args_t::const_iterator it;
     if (it = args.find("phrase"); it != std::end(args)) {
@@ -901,10 +931,19 @@ namespace nvhttp {
         }
 
         // Only one outstanding PIN challenge, including duplicate IDs.
+        // An abandoned in-progress handshake (past PIN approval) from the same client
+        // may be replaced once the new request's parameters are validated.
         if (!map_id_sess.empty()) {
-          tree.put("root.<xmlattr>.status_code", 409);
-          tree.put("root.<xmlattr>.status_message", "Pairing already pending");
-          return;
+          const auto sess_it = map_id_sess.find(uniqID);
+          const bool can_replace_abandoned =
+            sess_it != map_id_sess.end() &&
+            sess_it->second.last_phase != PAIR_PHASE::NONE &&
+            sess_it->second.peer_address == peer_address;
+          if (!can_replace_abandoned) {
+            tree.put("root.<xmlattr>.status_code", 409);
+            tree.put("root.<xmlattr>.status_message", "Pairing already pending");
+            return;
+          }
         }
 
         const auto device_name = args.find("devicename");
@@ -917,9 +956,13 @@ namespace nvhttp {
           return;
         }
 
+        if (!map_id_sess.empty()) {
+          evict_abandoned_pair_session_locked(uniqID, peer_address);
+        }
+
         pair_session_t sess;
         sess.deadline = std::chrono::steady_clock::now() + 2min;
-        sess.peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
+        sess.peer_address = peer_address;
         sess.client.uniqueID = std::move(uniqID);
         sess.client.name = device_name->second == "roth"sv ? "Legacy Moonlight Client" : device_name->second;
         sess.client.cert = util::from_hex_vec(client_cert->second, true);
@@ -960,6 +1003,13 @@ namespace nvhttp {
       return;
     }
 
+    if (sess_it->second.peer_address != peer_address) {
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Pairing peer address mismatch");
+
+      return;
+    }
+
     if (it = args.find("clientchallenge"); it != std::end(args)) {
       auto challenge = util::from_hex_vec(it->second, true);
       clientchallenge(sess_it->second, tree, challenge);
@@ -974,6 +1024,12 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Invalid pairing request");
     }
   }
+
+#ifdef SUNSHINE_TESTS
+  void handle_pair_http_for_test(resp_http_t response, req_http_t request) {
+    pair<SimpleWeb::HTTP>(std::move(response), std::move(request));
+  }
+#endif
 
   nlohmann::json pending_pin() {
     std::lock_guard lock(pairing_mutex);

@@ -12,6 +12,7 @@
 #include <list>
 #include <optional>
 #include <string>
+#include <string_view>
 
 // lib includes
 #include <boost/property_tree/ptree.hpp>
@@ -154,6 +155,12 @@ namespace nvhttp {
   void load_state();
   crypto::p_named_cert_t paired_identity_for_test(const std::string &cert);
   std::vector<crypto::p_named_cert_t> take_paired_clients_for_test();
+  void reset_pairing_sessions_for_test();
+  bool has_pairing_session_for_test(const std::string &unique_id);
+  void handle_pair_http_for_test(
+    std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Response> response,
+    std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
+  );
 #endif
 
   class SunshineHTTPS: public SimpleWeb::HTTPS {
@@ -217,6 +224,22 @@ namespace nvhttp {
    * @param sess
    */
   void remove_session(const pair_session_t &sess);
+
+  /**
+   * @brief Evict an abandoned in-progress pairing session for a client.
+   *
+   * A fresh `getservercert` request from the same client means it abandoned its previous
+   * handshake and started over: the phase machine never accepts `getservercert` twice for
+   * one session, so the old handshake cannot resume. Evicting it lets the retry proceed
+   * instead of failing with 409 until the session expires. Sessions still waiting for
+   * operator PIN approval (`last_phase == NONE`) or belonging to another peer are left
+   * untouched, so a pending approval or another client's handshake cannot be displaced.
+   *
+   * @param unique_id Client-provided pairing-session identifier.
+   * @param peer_address Normalized remote address of the retrying client.
+   * @return `true` when an in-progress session was evicted.
+   */
+  bool evict_abandoned_pair_session(const std::string &unique_id, std::string_view peer_address);
 
   /**
    * @brief Pair, phase 1

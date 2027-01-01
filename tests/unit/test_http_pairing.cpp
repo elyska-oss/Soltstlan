@@ -5,12 +5,16 @@
 
 #include "../tests_common.h"
 
+#include <array>
+#include <boost/asio.hpp>
+#include <Simple-Web-Server/server_http.hpp>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <src/config.h>
 #include <src/httpcommon.h>
 #include <src/nvhttp.h>
+#include <thread>
 
 using namespace nvhttp;
 
@@ -530,5 +534,142 @@ namespace {
     const auto reloaded = paired_identity_for_test(PUBLIC_CERT);
     ASSERT_TRUE(reloaded);
     EXPECT_EQ(reloaded->grant.current(), PERM::_no);
+  }
+
+  class PairingHttpHandlerTest: public testing::Test {
+  protected:
+    const bool old_enable_pairing = config::sunshine.enable_pairing;
+    const decltype(config::sunshine.flags) old_flags = config::sunshine.flags;
+    SimpleWeb::Server<SimpleWeb::HTTP> server;
+    std::jthread server_thread;
+    unsigned short port = 0;
+
+    void SetUp() override {
+      reset_pairing_sessions_for_test();
+      setup(PRIVATE_KEY, PUBLIC_CERT);
+      config::sunshine.enable_pairing = true;
+      config::sunshine.flags.reset(config::flag::PIN_STDIN);
+
+      server.config.address = "127.0.0.1";
+      server.config.port = 0;
+      server.config.thread_pool_size = 2;
+      server.resource["^/pair$"]["GET"] = [](auto response, auto request) {
+        handle_pair_http_for_test(std::move(response), std::move(request));
+      };
+
+      std::promise<unsigned short> ready;
+      auto ready_future = ready.get_future();
+      server_thread = std::jthread([this, &ready]() {
+        server.start([&ready](unsigned short bound_port) {
+          ready.set_value(bound_port);
+        });
+      });
+      port = ready_future.get();
+      ASSERT_NE(port, 0);
+    }
+
+    void TearDown() override {
+      server.stop();
+      if (server_thread.joinable()) {
+        server_thread.join();
+      }
+      reset_pairing_sessions_for_test();
+      config::sunshine.enable_pairing = old_enable_pairing;
+      config::sunshine.flags = old_flags;
+    }
+
+    std::string request(const std::string &target) const {
+      boost::asio::io_context io;
+      boost::asio::ip::tcp::socket sock {io};
+      sock.connect({boost::asio::ip::address_v4::loopback(), port});
+      const std::string raw = "GET " + target + " HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+      boost::asio::write(sock, boost::asio::buffer(raw));
+
+      std::string response;
+      boost::system::error_code ec;
+      std::array<char, 1024> buf {};
+      for (;;) {
+        const auto n = sock.read_some(boost::asio::buffer(buf), ec);
+        if (n > 0) {
+          response.append(buf.data(), n);
+        }
+        if (ec) {
+          break;
+        }
+      }
+      return response;
+    }
+
+    static std::string server_certificate_target(const std::string &unique_id, const std::string &extra = {}) {
+      static const std::string client_cert_hex = util::hex_vec(PUBLIC_CERT, true);
+      return "/pair?uniqueid=" + unique_id +
+             "&devicename=TestClient&phrase=getservercert&salt=ff5dc6eda99339a8a0793e216c4257c4&clientcert=" +
+             client_cert_hex + extra;
+    }
+
+    static std::string wait_for_pending_request_id() {
+      for (int attempt = 0; attempt < 200; ++attempt) {
+        const auto pending = pending_pin();
+        if (pending.contains("request_id")) {
+          return pending.at("request_id").get<std::string>();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds {10});
+      }
+      return {};
+    }
+  };
+
+  TEST_F(PairingHttpHandlerTest, RetriedGetservercertReplacesAbandonedHandshakeWhilePreservingGuards) {
+    // Ensure early ASSERT failures unblock any pending HTTP client thread before its jthread joins.
+    auto stop_server = util::fail_guard([this]() {
+      server.stop();
+    });
+
+    // OTP pairing is always rejected with 403 before inserting any pairing state.
+    EXPECT_NE(request(server_certificate_target("otp-client", "&otpauth=1234")).find("status_code=\"403\""), std::string::npos);
+    EXPECT_FALSE(has_pairing_session_for_test("otp-client"));
+
+    // Start first pairing attempt and hold it awaiting operator PIN approval.
+    std::packaged_task<std::string()> first_task {[this]() {
+      return request(server_certificate_target("retry"));
+    }};
+    auto first_response = first_task.get_future();
+    std::jthread first_thread {std::move(first_task)};
+
+    const auto first_request_id = wait_for_pending_request_id();
+    ASSERT_FALSE(first_request_id.empty());
+
+    // A duplicate getservercert while awaiting PIN approval cannot displace the pending request.
+    EXPECT_NE(request(server_certificate_target("retry")).find("status_code=\"409\""), std::string::npos);
+    EXPECT_FALSE(evict_abandoned_pair_session("retry", "127.0.0.1"));
+    EXPECT_EQ(pending_pin().at("request_id").get<std::string>(), first_request_id);
+
+    // Approve the PIN; this answers the held request and moves the session into GETSERVERCERT.
+    ASSERT_TRUE(pin("5338", "TestClient", first_request_id));
+    EXPECT_NE(first_response.get().find("status_code=\"200\""), std::string::npos);
+    EXPECT_TRUE(pending_pin().empty());
+    ASSERT_TRUE(has_pairing_session_for_test("retry"));
+
+    // Another client, another peer address, OTP requests, or malformed retries must NOT evict it.
+    EXPECT_FALSE(evict_abandoned_pair_session("retry", "192.0.2.99"));
+    EXPECT_FALSE(evict_abandoned_pair_session("other", "127.0.0.1"));
+    EXPECT_NE(request(server_certificate_target("other")).find("status_code=\"409\""), std::string::npos);
+    EXPECT_NE(request(server_certificate_target("retry", "&otpauth=1234")).find("status_code=\"403\""), std::string::npos);
+    EXPECT_NE(request("/pair?uniqueid=retry&devicename=TestClient&phrase=getservercert&salt=short&clientcert=00").find("status_code=\"400\""), std::string::npos);
+    EXPECT_TRUE(has_pairing_session_for_test("retry"));
+
+    // A valid retried getservercert from the same client replaces the abandoned handshake.
+    std::packaged_task<std::string()> retry_task {[this]() {
+      return request(server_certificate_target("retry"));
+    }};
+    auto retry_response = retry_task.get_future();
+    std::jthread retry_thread {std::move(retry_task)};
+
+    const auto second_request_id = wait_for_pending_request_id();
+    ASSERT_FALSE(second_request_id.empty());
+    EXPECT_NE(second_request_id, first_request_id);
+
+    ASSERT_TRUE(pin("5338", "TestClient", second_request_id));
+    EXPECT_NE(retry_response.get().find("status_code=\"200\""), std::string::npos);
   }
 }  // namespace
