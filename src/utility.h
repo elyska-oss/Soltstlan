@@ -6,7 +6,10 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <condition_variable>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -347,60 +350,55 @@ namespace util {
     return hex_vec(std::begin(c), std::end(c), rev);
   }
 
+  /**
+   * @brief Decode hexadecimal text into an object's byte representation.
+   *
+   * Digits beyond the size of the object are ignored, keeping the low-order bytes.
+   *
+   * @param hex Hexadecimal text to decode.
+   * @param rev Whether bytes should be emitted in reverse order.
+   * @return Value converted from hex.
+   */
   template<class T>
   T from_hex(const std::string_view &hex, bool rev = false) {
-    std::uint8_t buf[sizeof(T)];
-
-    static char constexpr shift_bit = 'a' - 'A';
+    std::array<std::byte, sizeof(T)> buf {};
 
     auto is_convertable = [](char ch) -> bool {
-      if (isdigit(ch)) {
-        return true;
-      }
-
-      ch |= shift_bit;
-
-      if ('a' > ch || ch > 'z') {
-        return false;
-      }
-
-      return true;
+      return ('0' <= ch && ch <= '9') || ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z');
     };
 
-    auto buf_size = std::count_if(std::begin(hex), std::end(hex), is_convertable) / 2;
-    auto padding = sizeof(T) - buf_size;
+    const auto buf_size = std::min<std::size_t>(
+      static_cast<std::size_t>(std::count_if(std::begin(hex), std::end(hex), is_convertable) / 2),
+      sizeof(T)
+    );
 
-    const char *data = hex.data() + hex.size() - 1;
-
-    auto convert = [](char ch) -> std::uint8_t {
+    auto convert = [](char ch) -> std::byte {
       if (ch >= '0' && ch <= '9') {
-        return (std::uint8_t) ch - '0';
+        return static_cast<std::byte>(ch - '0');
       }
 
-      return (std::uint8_t) (ch | (char) 32) - 'a' + (char) 10;
+      const auto lowercase = std::byte {static_cast<unsigned char>(ch)} | std::byte {'a' - 'A'};
+      return static_cast<std::byte>(std::to_integer<unsigned>(lowercase) - 'a' + 10);
     };
 
-    std::fill_n(buf + buf_size, padding, 0);
-
-    std::for_each_n(buf, buf_size, [&](auto &el) {
-      while (!is_convertable(*data)) {
-        --data;
+    std::size_t index = hex.size();
+    std::for_each_n(buf.begin(), buf_size, [&](auto &el) {
+      while (!is_convertable(hex[--index])) {
       }
-      std::uint8_t ch_r = convert(*data--);
+      const auto ch_r = convert(hex[index]);
 
-      while (!is_convertable(*data)) {
-        --data;
+      while (!is_convertable(hex[--index])) {
       }
-      std::uint8_t ch_l = convert(*data--);
+      const auto ch_l = convert(hex[index]);
 
       el = (ch_l << 4) | ch_r;
     });
 
     if (rev) {
-      std::reverse(std::begin(buf), std::end(buf));
+      std::reverse(buf.begin(), buf.end());
     }
 
-    return *reinterpret_cast<T *>(buf);
+    return std::bit_cast<T>(buf);
   }
 
   inline std::string from_hex_vec(const std::string &hex, bool rev = false) {
