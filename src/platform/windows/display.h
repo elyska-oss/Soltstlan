@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// standard includes
+#include <string_view>
+
 // platform includes
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -70,6 +73,55 @@ namespace platf::dxgi {
     using processor_in_t = util::safe_ptr<ID3D11VideoProcessorInputView, Release<ID3D11VideoProcessorInputView>>;
     using processor_enum_t = util::safe_ptr<ID3D11VideoProcessorEnumerator, Release<ID3D11VideoProcessorEnumerator>>;
   }  // namespace video
+
+  /**
+   * @brief Transfer handling applied by the shaders that convert FP16 captures.
+   */
+  enum class fp16_transfer_e {
+    linear,  ///< Linear scRGB input; apply the sRGB curve.
+    perceptual_quantizer,  ///< Linear scRGB input; encode with the Rec. 2100 PQ curve.
+    gamma_encoded,  ///< Input is already sRGB gamma-encoded; apply no transfer curve.
+  };
+
+  /**
+   * @brief Select the transfer handling for FP16 capture conversion.
+   *
+   * HDR displays use the PQ shaders when the output format has them and the linear shaders otherwise,
+   * regardless of `gamma_encoded_sdr`. SDR displays use the linear shaders unless the
+   * `fp16_sdr_gamma_encoded` option is enabled, in which case no transfer curve is applied.
+   *
+   * @param format Output surface format of the encoder.
+   * @param hdr Whether the display uses an HDR (ST 2084) color space.
+   * @param gamma_encoded_sdr Whether the `fp16_sdr_gamma_encoded` option is enabled.
+   * @return Transfer handling for the FP16 conversion shaders.
+   */
+  fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool hdr, bool gamma_encoded_sdr);
+
+  /**
+   * @brief Report the SDR transfer once the encoder receives a real FP16 texture.
+   */
+  class fp16_sdr_diagnostic_t {
+  public:
+    fp16_sdr_diagnostic_t() = default;
+
+    /**
+     * @brief Prepare the message for a newly configured encoder output.
+     * @param hdr Whether the captured display is in HDR mode.
+     * @param transfer Shader selected for FP16 input.
+     */
+    fp16_sdr_diagnostic_t(bool hdr, fp16_transfer_e transfer);
+
+    /**
+     * @brief Consume the diagnostic on the first matching capture.
+     * @param format Input texture format, independent of the encoder output format.
+     * @param dummy Whether the texture is a placeholder before desktop capture starts.
+     * @return The transfer message, or an empty view when there is nothing to report.
+     */
+    std::string_view take(DXGI_FORMAT format, bool dummy);
+
+  private:
+    std::string_view message;  ///< Pending message for this encoder output.
+  };
 
   class hwdevice_t;
 
@@ -237,7 +289,7 @@ namespace platf::dxgi {
     virtual std::vector<DXGI_FORMAT> get_supported_capture_formats() = 0;
 
   protected:
-    int get_pixel_pitch() {
+    int get_pixel_pitch() const {
       return (capture_format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8 : 4;
     }
 

@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <cmath>
+#include <utility>
 
 // platform includes
 #include <d3dcompiler.h>
@@ -127,6 +128,33 @@ namespace platf::dxgi {
   blob_t cursor_ps_hlsl;
   blob_t cursor_ps_normalize_white_hlsl;
   blob_t cursor_vs_hlsl;
+
+  fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool hdr, bool gamma_encoded_sdr) {
+    using enum fp16_transfer_e;
+
+    if (hdr) {
+      // NV12 and AYUV have no PQ shaders, so HDR captures fall back to the linear shaders
+      const bool has_pq_shaders = format == DXGI_FORMAT_P010 || format == DXGI_FORMAT_R16_UINT || format == DXGI_FORMAT_Y410;
+      return has_pq_shaders ? perceptual_quantizer : linear;
+    }
+
+    return gamma_encoded_sdr ? gamma_encoded : linear;
+  }
+
+  fp16_sdr_diagnostic_t::fp16_sdr_diagnostic_t(bool hdr, fp16_transfer_e transfer) {
+    if (!hdr) {
+      message = transfer == fp16_transfer_e::gamma_encoded ?
+                  "Treating FP16 SDR capture as gamma-encoded (fp16_sdr_gamma_encoded)"sv :
+                  "Applying the sRGB curve to FP16 SDR capture. If colors look washed out, try enabling fp16_sdr_gamma_encoded."sv;
+    }
+  }
+
+  std::string_view fp16_sdr_diagnostic_t::take(DXGI_FORMAT format, bool dummy) {
+    if (dummy || format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+      return {};
+    }
+    return std::exchange(message, {});
+  }
 
   struct img_d3d_t: public platf::img_t {
     // These objects are owned by the display_t's ID3D11Device
@@ -501,20 +529,36 @@ namespace platf::dxgi {
 
       const bool downscaling = display->width > width || display->height > height;
 
+      const bool hdr = display->is_hdr();
+      const auto fp16_transfer = select_fp16_transfer(format, hdr, config::video.fp16_sdr_gamma_encoded);
+      fp16_sdr_diagnostic = {hdr, fp16_transfer};
+
+      // Formats without PQ shaders pass their linear shader as perceptual_quantizer, which is never selected for them
+      auto fp16_ps = [fp16_transfer](blob_t &gamma_encoded, blob_t &linear, blob_t &perceptual_quantizer) -> blob_t & {
+        switch (fp16_transfer) {
+          case fp16_transfer_e::gamma_encoded:
+            return gamma_encoded;
+          case fp16_transfer_e::perceptual_quantizer:
+            return perceptual_quantizer;
+          default:
+            return linear;
+        }
+      };
+
       switch (format) {
         case DXGI_FORMAT_NV12:
           // Semi-planar 8-bit YUV 4:2:0
           create_vertex_shader_helper(convert_yuv420_planar_y_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv420_planar_y_ps_hlsl, convert_Y_or_YUV_ps);
-          create_pixel_shader_helper(convert_yuv420_planar_y_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+          create_pixel_shader_helper(fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
           if (downscaling) {
             create_vertex_shader_helper(convert_yuv420_packed_uv_type0s_vs_hlsl, convert_UV_vs);
             create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_UV_ps);
-            create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_UV_fp16_ps);
+            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl), convert_UV_fp16_ps);
           } else {
             create_vertex_shader_helper(convert_yuv420_packed_uv_type0_vs_hlsl, convert_UV_vs);
             create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_hlsl, convert_UV_ps);
-            create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_UV_fp16_ps);
+            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl), convert_UV_fp16_ps);
           }
           break;
 
@@ -522,27 +566,15 @@ namespace platf::dxgi {
           // Semi-planar 16-bit YUV 4:2:0, 10 most significant bits store the value
           create_vertex_shader_helper(convert_yuv420_planar_y_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv420_planar_y_ps_hlsl, convert_Y_or_YUV_ps);
-          if (display->is_hdr()) {
-            create_pixel_shader_helper(convert_yuv420_planar_y_ps_perceptual_quantizer_hlsl, convert_Y_or_YUV_fp16_ps);
-          } else {
-            create_pixel_shader_helper(convert_yuv420_planar_y_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
-          }
+          create_pixel_shader_helper(fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl, convert_yuv420_planar_y_ps_perceptual_quantizer_hlsl), convert_Y_or_YUV_fp16_ps);
           if (downscaling) {
             create_vertex_shader_helper(convert_yuv420_packed_uv_type0s_vs_hlsl, convert_UV_vs);
             create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_UV_ps);
-            if (display->is_hdr()) {
-              create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_perceptual_quantizer_hlsl, convert_UV_fp16_ps);
-            } else {
-              create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_UV_fp16_ps);
-            }
+            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_yuv420_packed_uv_type0s_ps_perceptual_quantizer_hlsl), convert_UV_fp16_ps);
           } else {
             create_vertex_shader_helper(convert_yuv420_packed_uv_type0_vs_hlsl, convert_UV_vs);
             create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_hlsl, convert_UV_ps);
-            if (display->is_hdr()) {
-              create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_perceptual_quantizer_hlsl, convert_UV_fp16_ps);
-            } else {
-              create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_UV_fp16_ps);
-            }
+            create_pixel_shader_helper(fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_yuv420_packed_uv_type0_ps_perceptual_quantizer_hlsl), convert_UV_fp16_ps);
           }
           break;
 
@@ -550,29 +582,21 @@ namespace platf::dxgi {
           // Planar 16-bit YUV 4:4:4, 10 most significant bits store the value
           create_vertex_shader_helper(convert_yuv444_planar_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv444_planar_ps_hlsl, convert_Y_or_YUV_ps);
-          if (display->is_hdr()) {
-            create_pixel_shader_helper(convert_yuv444_planar_ps_perceptual_quantizer_hlsl, convert_Y_or_YUV_fp16_ps);
-          } else {
-            create_pixel_shader_helper(convert_yuv444_planar_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
-          }
+          create_pixel_shader_helper(fp16_ps(convert_yuv444_planar_ps_hlsl, convert_yuv444_planar_ps_linear_hlsl, convert_yuv444_planar_ps_perceptual_quantizer_hlsl), convert_Y_or_YUV_fp16_ps);
           break;
 
         case DXGI_FORMAT_AYUV:
           // Packed 8-bit YUV 4:4:4
           create_vertex_shader_helper(convert_yuv444_packed_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv444_packed_ayuv_ps_hlsl, convert_Y_or_YUV_ps);
-          create_pixel_shader_helper(convert_yuv444_packed_ayuv_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+          create_pixel_shader_helper(fp16_ps(convert_yuv444_packed_ayuv_ps_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
           break;
 
         case DXGI_FORMAT_Y410:
           // Packed 10-bit YUV 4:4:4
           create_vertex_shader_helper(convert_yuv444_packed_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv444_packed_y410_ps_hlsl, convert_Y_or_YUV_ps);
-          if (display->is_hdr()) {
-            create_pixel_shader_helper(convert_yuv444_packed_y410_ps_perceptual_quantizer_hlsl, convert_Y_or_YUV_fp16_ps);
-          } else {
-            create_pixel_shader_helper(convert_yuv444_packed_y410_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
-          }
+          create_pixel_shader_helper(fp16_ps(convert_yuv444_packed_y410_ps_hlsl, convert_yuv444_packed_y410_ps_linear_hlsl, convert_yuv444_packed_y410_ps_perceptual_quantizer_hlsl), convert_Y_or_YUV_fp16_ps);
           break;
 
         default:
@@ -890,6 +914,11 @@ namespace platf::dxgi {
 
       img_ctx.img_weak = img.weak_from_this();
 
+      // Shader creation alone does not tell us which input format the capture backend will supply.
+      if (const auto message = fp16_sdr_diagnostic.take(img.format, img.dummy); !message.empty()) {
+        BOOST_LOG(info) << message;
+      }
+
       return 0;
     }
 
@@ -937,6 +966,7 @@ namespace platf::dxgi {
 
     render_target_t out_Y_or_YUV_rtv;
     render_target_t out_UV_rtv;
+    fp16_sdr_diagnostic_t fp16_sdr_diagnostic;
     bool rtvs_cleared = false;
 
     // d3d_img_t::id -> encoder_img_ctx_t

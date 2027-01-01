@@ -2,6 +2,10 @@
  * @file src/platform/windows/display_wgc.cpp
  * @brief Definitions for WinRT Windows.Graphics.Capture API
  */
+// standard includes
+#include <algorithm>
+#include <cstdint>
+
 // platform includes
 #include <dxgi1_2.h>
 
@@ -139,14 +143,16 @@ namespace platf::dxgi {
     }
     try {
       if (winrt::ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
-        capture_session.MinUpdateInterval(winrt::TimeSpan{ 10000000 / (config.framerate * 2) });
+        auto interval = winrt::TimeSpan {4ms};  // 250Hz
+        if (config.framerate > 0) {
+          interval = std::min(interval, winrt::TimeSpan {10000000LL / (static_cast<std::int64_t>(config.framerate) * 2)});
+        }
+        capture_session.MinUpdateInterval(interval);
+      } else {
+        BOOST_LOG(warning) << "Can't set MinUpdateInterval on this version of Windows";
       }
-      else {
-        BOOST_LOG(warning) << "Can't set MinUpdateInterval";
-      }
-    }
-    catch (winrt::hresult_error &e) {
-      BOOST_LOG(warning) << "Screen capture may not be fully supported on this device for this release of Windows: failed to set MinUpdateInterval: [0x"sv << util::hex(e.code()).to_string_view() << ']';
+    } catch (winrt::hresult_error &e) {
+      BOOST_LOG(warning) << "Screen capture may be capped to 60fps on this device for this release of Windows: failed to set MinUpdateInterval: [0x"sv << util::hex(e.code()).to_string_view() << ']';
     }
     try {
       capture_session.StartCapture();
