@@ -71,6 +71,8 @@ async function open(t, path, locale = 'en', config = {}, init) {
       const data = {
         '/api/configLocale': { locale },
         '/api/config': { status: true, platform: 'windows', windowsGamepad, ...config },
+        '/api/audio-sinks': { status: true, sinks: { '{audio-id-1}': 'Steam Streaming Speakers', '{audio-id-2}': 'Sony Audio' } },
+        '/api/displays': { status: true, displays: { '{display-id-1}': 'XG27JCG (\\\\.\\DISPLAY1)', '{display-id-2}': 'Dummy Plug (\\\\.\\DISPLAY2)' } },
         '/api/video-status': video,
         '/api/physical-display': display,
         '/api/apps': { apps: [], current_app: '', host_name: '', host_uuid: '' },
@@ -281,9 +283,15 @@ test('Steam driver installation is enabled by default and toggles independently 
   assert.equal(await driver.isChecked(), true);
   assert.equal(await page.locator('#stream_audio').isChecked(), true);
   assert.equal(await page.locator('label[for="install_steam_audio_drivers"] .form-text').innerText(), messages._common.enabled_def_cbox);
+  await page.locator('#audio_sink option[value="{audio-id-2}"]').waitFor({ state: 'attached' });
+  await page.locator('#output_name option[value="{display-id-2}"]').waitFor({ state: 'attached' });
+  await page.locator('#audio_sink').selectOption('{audio-id-2}');
+  await page.locator('#output_name').selectOption('{display-id-2}');
   await driver.uncheck();
   await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
   assert.equal(posts[0].body.install_steam_audio_drivers, 'disabled');
+  assert.equal(posts[0].body.audio_sink, '{audio-id-2}');
+  assert.equal(posts[0].body.output_name, '{display-id-2}');
 });
 
 test('saving a legacy configuration keeps explicit compatibility settings', async t => {
