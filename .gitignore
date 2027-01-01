@@ -41,6 +41,7 @@
 build/
 cmake-*/
 docs/doxyconfig*
+third-party/ffmpeg-prebuilt/
 
 # npm
 node_modules/
