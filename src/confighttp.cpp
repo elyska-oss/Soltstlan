@@ -1013,6 +1013,54 @@ namespace confighttp {
 #endif
 
   /**
+   * @brief List detected audio sink identifiers and display names for the configuration page.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/audio-sinks| GET| null}
+   */
+  void getAudioSinks(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    try {
+      const auto sinks = platf::audio_sinks();
+      nlohmann::json output_tree;
+      output_tree["status"] = sinks.has_value();
+      if (sinks) {
+        output_tree["sinks"] = *sinks;
+      }
+      send_response(response, output_tree);
+    } catch (const nlohmann::json::type_error &e) {
+      BOOST_LOG(warning) << "Could not encode audio sink names: "sv << e.what();
+      send_response(response, {{"status", false}});
+    }
+  }
+
+  /**
+   * @brief List detected display output identifiers and labels for the configuration page.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/displays| GET| null}
+   */
+  void getDisplays(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    try {
+      send_response(response, {{"status", true}, {"displays", display_device::output_options()}});
+    } catch (const nlohmann::json::type_error &e) {
+      BOOST_LOG(warning) << "Could not encode display names: "sv << e.what();
+      send_response(response, {{"status", false}});
+    }
+  }
+
+  /**
    * @brief Get the locale setting.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1546,6 +1594,8 @@ namespace confighttp {
     server.resource["^/api/apps/launch$"]["POST"] = launchApp;
     server.resource["^/api/apps/close$"]["POST"] = closeApp;
     server.resource["^/api/logs$"]["GET"] = getLogs;
+    server.resource["^/api/audio-sinks$"]["GET"] = getAudioSinks;
+    server.resource["^/api/displays$"]["GET"] = getDisplays;
     server.resource["^/api/config$"]["GET"] = getConfig;
 #ifdef _WIN32
     server.resource["^/api/video-status$"]["GET"] = getVideoStatus;

@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { $tp } from '../../../platform-i18n'
 import PlatformLayout from '../../../PlatformLayout.vue'
 
@@ -9,17 +9,68 @@ const props = defineProps([
 ])
 
 const config = ref(props.config)
+const displays = ref({})
+const hasDisplays = computed(() => Object.keys(displays.value).length > 0)
+const options = computed(() => {
+  const counts = new Map()
+  for (const label of Object.values(displays.value)) {
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return Object.entries(displays.value).map(([id, label]) => ({
+    id,
+    label: counts.get(label) > 1 ? `${label} (${id})` : label,
+  }))
+})
+
+// A saved ID may appear when discovery finishes. Keep an explicit manual edit open.
+const manual = Symbol('manual')
+const editing = ref(false)
+const selection = computed({
+  get() {
+    const id = config.value.output_name ?? ''
+    return editing.value || (id && !Object.hasOwn(displays.value, id)) ? manual : id
+  },
+  set(value) {
+    editing.value = value === manual
+    if (!editing.value) config.value.output_name = value
+  },
+})
+
+onMounted(async () => {
+  try {
+    const response = await fetch('./api/displays', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (response.ok) {
+      displays.value = (await response.json()).displays ?? {}
+    }
+  } catch {
+    // Manual input and the platform's log example remain available.
+  }
+})
+
 const outputNamePlaceholder = (props.platform === 'windows') ? '{00000000-0000-5000-8000-000000000003}' : '0'
 </script>
 
 <template>
   <div class="mb-3">
     <label for="output_name" class="form-label">{{ $tp('config.output_name') }}</label>
-    <input type="text" class="form-control" id="output_name" :placeholder="outputNamePlaceholder"
-           v-model="config.output_name"/>
-    <div class="form-text">
-      {{ $tp('config.output_name_desc') }}<br>
-      <PlatformLayout :platform="platform">
+    <select id="output_name" class="form-select" v-model="selection" aria-describedby="display_help">
+      <option value="">{{ $t('_common.auto') }}</option>
+      <option v-for="display in options" :key="display.id" :value="display.id">{{ display.label }}</option>
+      <option :value="manual">{{ $t('config.output_name_manual') }}</option>
+    </select>
+    <input v-if="selection === manual" type="text" class="form-control mt-2" id="output_name_manual"
+           :placeholder="outputNamePlaceholder" :aria-label="$tp('config.output_name')" aria-describedby="display_help"
+           v-model="config.output_name" @input="editing = true"/>
+    <div id="display_help" class="form-text">
+      <template v-if="hasDisplays">
+        {{ $t('config.output_name_suggestions') }}
+        <span v-if="platform === 'windows'">{{ $t('config.output_name_adapter') }}</span>
+      </template>
+      <template v-else>{{ $tp('config.output_name_desc') }}<br></template>
+      <PlatformLayout v-if="!hasDisplays" :platform="platform">
         <template #windows>
           {{ $t('config.output_name_debug') }}
           <pre style="white-space: pre-line;">

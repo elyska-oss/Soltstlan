@@ -1282,6 +1282,48 @@ namespace platf::audio {
     std::string assigned_sink;
   };
 
+  /**
+   * @brief Read an endpoint's display name without changing its properties.
+   * @param device Active playback endpoint.
+   * @return Friendly name, or an empty string when the property is unavailable.
+   */
+  std::string endpoint_name(IMMDevice &device) {
+    prop_t properties;
+    prop_var_t name;
+    if (FAILED(device.OpenPropertyStore(STGM_READ, &properties)) || FAILED(properties->GetValue(PKEY_Device_FriendlyName, &name.prop)) || name.prop.vt != VT_LPWSTR || !name.prop.pwszVal) {
+      return {};
+    }
+    return to_utf8(name.prop.pwszVal);
+  }
+
+  /**
+   * @brief List active render endpoints by the same device ID accepted by sink resolution.
+   * @param enumerator WASAPI device enumerator.
+   * @return Device IDs with friendly labels, or no value if enumeration failed.
+   */
+  std::optional<audio_sink_map_t> enumerate_sinks(IMMDeviceEnumerator &enumerator) {
+    collection_t devices;
+    UINT count = 0;
+    if (FAILED(enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || FAILED(devices->GetCount(&count))) {
+      return std::nullopt;
+    }
+
+    audio_sink_map_t sinks;
+    for (UINT index = 0; index < count; ++index) {
+      device_t device;
+      wstring_t id;
+      if (FAILED(devices->Item(index, &device)) || FAILED(device->GetId(&id)) || !id) {
+        continue;
+      }
+      const auto value = to_utf8(id.get());
+      if (!value.empty()) {
+        const auto name = endpoint_name(*device);
+        sinks.try_emplace(value, name.empty() ? value : name);
+      }
+    }
+    return sinks;
+  }
+
 #ifdef SUNSHINE_TESTS
   namespace tests {
     /**
@@ -1529,6 +1571,17 @@ namespace platf {
   // It's not big enough to justify it's own source file :/
   namespace dxgi {
     int init();
+  }
+
+  std::optional<audio_sink_map_t> audio_sinks() {
+    // The web server runs on a separate thread. Do not initialize the routing
+    // controller here, since it can install Steam Streaming Speakers.
+    if (const audio::co_init_t com; com.ready()) {
+      if (audio::device_enum_t enumerator; SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &enumerator))) {
+        return audio::enumerate_sinks(*enumerator);
+      }
+    }
+    return std::nullopt;
   }
 
   std::unique_ptr<audio_control_t> audio_control() {

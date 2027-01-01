@@ -208,16 +208,27 @@ test('new upstream Web UI settings have matching English and Chinese locales', (
   for (const key of [
     'amd_max_au_size',
     'amd_max_au_size_desc',
+    'audio_sink_manual',
+    'audio_sink_not_detected',
     'dscp_tagging',
     'dscp_tagging_desc',
     'fp16_sdr_gamma_encoded',
     'fp16_sdr_gamma_encoded_desc',
     'max_stream_resolution',
     'max_stream_resolution_desc',
+    'output_name_adapter',
+    'output_name_manual',
+    'output_name_suggestions',
     'packetsize',
     'packetsize_desc',
   ]) {
     assert.ok(en.config[key], `missing en.json config.${key}`);
     assert.ok(zh.config[key], `missing zh.json config.${key}`);
+  }
+  const router = read('src/confighttp.cpp');
+  for (const fn of ['void getAudioSinks(', 'void getDisplays(']) {
+    const start = router.indexOf(fn);
+    assert.ok(start >= 0, `missing ${fn}`);
+    assert.ok(router.slice(start, start + 240).includes('if (!authenticate(response, request))'));
   }
 });

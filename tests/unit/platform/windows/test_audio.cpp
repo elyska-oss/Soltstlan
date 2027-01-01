@@ -24,6 +24,7 @@
 
 namespace platf::audio {
   REFERENCE_TIME device_period_to_ms(REFERENCE_TIME period);
+  std::optional<audio_sink_map_t> enumerate_sinks(IMMDeviceEnumerator &enumerator);
 }  // namespace platf::audio
 
 namespace platf::audio::tests {
@@ -203,7 +204,9 @@ namespace {
       return 1;
     }
 
-    HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow, DWORD, IMMDeviceCollection **devices) override {
+    HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow flow, DWORD states, IMMDeviceCollection **devices) override {
+      EXPECT_EQ(flow, eRender);
+      EXPECT_EQ(states, DEVICE_STATE_ACTIVE);
       if (FAILED(enumeration_status)) {
         return enumeration_status;
       }
@@ -392,5 +395,30 @@ TEST(WindowsAudioTest, ContinuousAudioFillsAnIdleEndpointInRealTime) {
   ASSERT_TRUE(elapsed);
   EXPECT_GE(*elapsed, 200ms);
   EXPECT_LE(*elapsed, 1s);
+}
+
+TEST(WindowsAudioTest, ListsPlaybackIdsWithoutOpeningOrChangingTheDefaultDevice) {
+  fake_device_enumerator_t enumerator {L"{device-id}", L"Haut-parleurs"};
+  const auto sinks = platf::audio::enumerate_sinks(enumerator);
+  ASSERT_TRUE(sinks);
+  EXPECT_EQ(sinks->at("{device-id}"), "Haut-parleurs");
+  EXPECT_EQ(enumerator.get_default_device_calls, 0);
+  EXPECT_EQ(enumerator.get_device_calls, 0);
+}
+
+TEST(WindowsAudioTest, ListsTheIdWhenAnEndpointHasNoFriendlyName) {
+  fake_device_enumerator_t enumerator {L"{device-id}"};
+  const auto sinks = platf::audio::enumerate_sinks(enumerator);
+  ASSERT_TRUE(sinks);
+  EXPECT_EQ(sinks->at("{device-id}"), "{device-id}");
+}
+
+TEST(WindowsAudioTest, DistinguishesAnEmptyDeviceListFromFailedDiscovery) {
+  fake_device_enumerator_t enumerator {L""};
+  const auto sinks = platf::audio::enumerate_sinks(enumerator);
+  ASSERT_TRUE(sinks);
+  EXPECT_TRUE(sinks->empty());
+  enumerator.enumeration_status = E_FAIL;
+  EXPECT_FALSE(platf::audio::enumerate_sinks(enumerator));
 }
 #endif
