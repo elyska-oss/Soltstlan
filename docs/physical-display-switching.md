@@ -57,7 +57,7 @@ A TV's HDMI audio endpoint can disappear when the TV leaves the desktop. Test wi
 
 With audio streaming enabled, the host remembers the Windows console, multimedia and communications output defaults in memory before switching to the plug. It tries to restore them when returning to the TV, retrying for up to 15 seconds while HDMI reconnects. If a device stays unavailable or the host exits, check Windows sound settings manually.
 
-The home page warns when it cannot find a working default console output during a stream. This check cannot establish that the game or client is audible. Video can continue silently. For intentional video-only use, disable [Stream Audio](configuration.md#stream_audio). [Steam audio driver installation](configuration.md#install_steam_audio_drivers) is a separate opt-in setting. The display test does not install it.
+The home page warns when it cannot find a working default console output during a stream. This check cannot establish that the game or client is audible. Video can continue silently. For intentional video-only use, disable [Stream Audio](configuration.md#stream_audio). [Steam audio driver installation](configuration.md#install_steam_audio_drivers) is enabled by default when local Steam is present and can be disabled separately. The display test does not install it.
 
 A controller attached to the host works through Windows. The default Windows build omits remote gamepad emulation. Keyboard, mouse, touch and pen remain available with the corresponding client permissions. See the [optional ViGEm build](building-windows.md) if remote gamepads are required.
 

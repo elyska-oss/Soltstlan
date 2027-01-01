@@ -117,7 +117,7 @@ For an interactive disposable guest without SudoVDA, append `-CheckServiceStop` 
 | FFmpeg and encoders | `third-party/build-deps/dist/Windows-AMD64` from [LizardByte/build-deps](https://github.com/LizardByte/build-deps) at the Git link recorded in this checkout. Check the submodule status and the expected static archives in `lib/`. |
 | Boost and JSON | CMake looks for exact Boost 1.89.0 and otherwise checks a SHA-256-pinned Boost source archive. Use the MSYS2 nlohmann-json package. See `cmake/dependencies/` for source URLs and fallback checks. |
 | ViGEmBus | Only the legacy build downloads the [official v1.21.442.0 package](https://github.com/nefarius/ViGEmBus/releases/tag/v1.21.442.0) with TLS verification and checks SHA-256 `155c50f1eec07bdc28d2f61a3e3c2c6c132fee7328412de224695f89143316bc`. Verify again with `sha256sum cmake-build-windows/vigembus_installer.exe`. The legacy host compiles ViGEmClient. Driver installation requires selecting **Virtual Gamepad** during interactive setup. Silent setup skips the driver. |
-| Steam audio | Installation is off by default. Set `install_steam_audio_drivers = enabled` to allow installation of Steam Streaming Speakers from a local Steam installation. |
+| Steam audio | Enabled by default when a local Steam installation is present. Set `install_steam_audio_drivers = disabled` to opt out of installing Steam Streaming Speakers. |
 | SudoVDA | See the incomplete payload and verification requirements below. |
 
 ### Optional SudoVDA inventory and driver policy

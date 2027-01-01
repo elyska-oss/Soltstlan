@@ -275,21 +275,21 @@ test('secure defaults render in the network tab and exceptions display localized
   assert.equal(posts[0].body.upnp, 'enabled');
 });
 
-test('Steam driver installation is opt-in independently of audio streaming', async t => {
+test('Steam driver installation is enabled by default and toggles independently of audio streaming', async t => {
   const {page, messages, posts} = await open(t, '/config.html#av');
   const driver = page.locator('#install_steam_audio_drivers');
-  assert.equal(await driver.isChecked(), false);
+  assert.equal(await driver.isChecked(), true);
   assert.equal(await page.locator('#stream_audio').isChecked(), true);
-  assert.equal(await page.locator('label[for="install_steam_audio_drivers"] .form-text').innerText(), messages._common.disabled_def_cbox);
-  await driver.check();
+  assert.equal(await page.locator('label[for="install_steam_audio_drivers"] .form-text').innerText(), messages._common.enabled_def_cbox);
+  await driver.uncheck();
   await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
-  assert.equal(posts[0].body.install_steam_audio_drivers, 'enabled');
+  assert.equal(posts[0].body.install_steam_audio_drivers, 'disabled');
 });
 
 test('saving a legacy configuration keeps explicit compatibility settings', async t => {
   const legacy = {
     origin_web_ui_allowed: 'lan', lan_encryption_mode: '0', wan_encryption_mode: '1',
-    port: '50000', install_steam_audio_drivers: 'enabled'
+    port: '50000', install_steam_audio_drivers: 'disabled'
   };
   const {page, messages, posts} = await open(t, '/config.html#network', 'en', legacy);
   await page.getByText(messages.config.encryption_warning, {exact: true}).waitFor();
@@ -313,7 +313,8 @@ test('a failed security settings write never triggers the requested restart', as
 });
 
 test('PIN approval displays the peer, respects cancellation and binds the approved request', async t => {
-  const {page, dialogs, pending, posts, confirm} = await open(t, '/pin.html#PIN');
+  const {page, dialogs, pending, posts, confirm} = await open(t, '/pin.html');
+  assert.equal(await page.locator('[href="#OTP"]').count(), 0);
   await page.fill('#pin-input', '1234');
   const button = page.locator('#form button');
   const rejected = page.waitForEvent('dialog');

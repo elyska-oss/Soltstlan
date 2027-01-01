@@ -531,7 +531,7 @@ namespace config {
     {},  // audio_sink
     {},  // virtual_sink
     true,  // stream audio
-    false,  // install_steam_drivers
+    true,  // install_steam_drivers
     true, // keep_sink_default
     true, // auto_capture
   };

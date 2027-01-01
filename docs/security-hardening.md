@@ -23,7 +23,7 @@ Keep `allow_elevated_commands = disabled` in `soltstlan.conf` unless elevated ex
 | lan_encryption_mode | 0 | 2 | Require encrypted RTSP setup, audio and video. |
 | wan_encryption_mode | 1 | 2 | Same requirements on non-LAN routes, including some VPN addresses. |
 | upnp | disabled | disabled | The router receives no automatic mapping request by default. Existing router mappings need separate review. |
-| install_steam_audio_drivers | enabled | disabled | Enable this separately to allow installation from local Steam. Existing audio endpoints remain available. |
+| install_steam_audio_drivers | enabled | enabled | Installs the Microsoft-signed Steam Streaming Speakers driver from a local Steam installation when present for surround sound and host muting. Set to `disabled` to opt out. |
 
 Empty or malformed encryption values cannot opt a new installation into compatibility mode. Upgrade older receivers before relaxing encryption. Mode 1 permits unencrypted streaming when the client cannot encrypt. Mode 0 disables video encryption. Restrict any compatibility exception to the trusted network that needs it and return to 2 when possible. Encryption adds CPU work and can affect frame pacing, latency, battery life and maximum throughput. Compare identical resolutions, frame rates and bitrates on both devices.
 

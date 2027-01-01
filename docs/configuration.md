@@ -907,13 +907,13 @@ While the profile is active, these rules apply.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            enabled
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            install_steam_audio_drivers = enabled
+            install_steam_audio_drivers = disabled
             @endcode</td>
     </tr>
 </table>

@@ -72,7 +72,7 @@ const validateFallbackMode = (event) => {
                   id="install_steam_audio_drivers"
                   locale-prefix="config"
                   v-model="config.install_steam_audio_drivers"
-                  default="false"
+                  default="true"
         ></Checkbox>
 
         <Checkbox class="mb-3"

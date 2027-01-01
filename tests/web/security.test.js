@@ -37,7 +37,7 @@ test('Windows resolves the administrator file for startup and --creds without re
 test('password changes and logins share verification and upgrade before issuing a session', () => {
   const router = read('src/confighttp.cpp');
   const login = router.slice(router.indexOf('void login('), router.indexOf('void logout('));
-  const change = router.slice(router.indexOf('void savePassword('), router.indexOf('void getOTP('));
+  const change = router.slice(router.indexOf('void savePassword('), router.indexOf('void savePin('));
   for (const handler of [login, change]) {
     const verify = handler.indexOf('http::verify_user_password(');
     const save = handler.indexOf('http::save_user_creds(');
@@ -57,7 +57,7 @@ test('login checks normalized peer backoff before doing password work and report
   assert.ok(check >= 0 && check < login.indexOf('http::verify_user_password('));
   assert.ok(login.includes('login_rate_limiter.record_failure(peer)'));
   assert.ok(login.includes('login_rate_limiter.reset()'));
-  assert.ok(router.slice(router.indexOf('void savePassword('), router.indexOf('void getOTP(')).includes('login_rate_limiter.reset()'));
+  assert.ok(router.slice(router.indexOf('void savePassword('), router.indexOf('void savePin(')).includes('login_rate_limiter.reset()'));
   assert.ok(router.includes('client_error_too_many_requests'));
   assert.ok(router.includes('"Retry-After"'));
   const page = read('src_assets/common/assets/web/login.html');
@@ -140,10 +140,10 @@ test('new installations agree across host, UI and configuration reference', () =
   const example = read('docs/examples/soltstlan-lan.conf').split(/\r?\n/);
   assert.match(host, /"pc",\s+\/\/ origin web manager/);
   assert.match(host, /0,\s+\/\/ flags/);
-  assert.match(host, /false,\s+\/\/ install_steam_drivers/);
-  assert.ok(web.includes('"install_steam_audio_drivers": "disabled"'));
+  assert.match(host, /true,\s+\/\/ install_steam_drivers/);
+  assert.ok(web.includes('"install_steam_audio_drivers": "enabled"'));
   const steam = reference.split('### install_steam_audio_drivers\n')[1].split('</table>')[0];
-  assert.match(steam, /<td>Default<\/td>\s*<td colspan="2">@code\{\}\s+disabled\s+@endcode/);
+  assert.match(steam, /<td>Default<\/td>\s*<td colspan="2">@code\{\}\s+enabled\s+@endcode/);
   const router = read('src/confighttp.cpp');
   assert.ok(router.includes('net::web_ui_bind_address(http::origin_web_ui_allowed, address_family)'));
   const restriction = router.indexOf('restrict_origins(server, http::origin_web_ui_allowed');
@@ -160,4 +160,30 @@ test('new installations agree across host, UI and configuration reference', () =
     assert.ok(section.includes(key + ' = ' + value));
     assert.ok(example.includes(key + ' = ' + value));
   }
+});
+
+test('OTP pairing endpoints and UI are removed and otpauth requests are rejected before queueing', () => {
+  const router = read('src/confighttp.cpp');
+  const nvhttp = read('src/nvhttp.cpp');
+  const header = read('src/nvhttp.h');
+  const pinPage = read('src_assets/common/assets/web/pin.html');
+  assert.doesNotMatch(router, /\/api\/otp|getOTP/);
+  assert.doesNotMatch(header, /request_otp|OTP_EXPIRE_DURATION/);
+  assert.doesNotMatch(nvhttp, /request_otp|one_time_pin|otp_passphrase/);
+  const pairStart = nvhttp.indexOf('if (it->second == "getservercert"sv)');
+  const rejectOtp = nvhttp.indexOf('args.find("otpauth")', pairStart);
+  const emplace = nvhttp.indexOf('map_id_sess.emplace(', pairStart);
+  assert.ok(pairStart >= 0 && rejectOtp > pairStart && rejectOtp < emplace);
+  assert.doesNotMatch(pinPage, /\/api\/otp|requestOTP|qrcode\.min\.js|#OTP/);
+});
+
+test('encrypted video batching counts the encryption prefix and avoids Windows VLA buffers', () => {
+  const stream = read('src/stream.cpp');
+  const winMisc = read('src/platform/windows/misc.cpp');
+  assert.ok(stream.includes('video_send_batch_size(blocksize, prefixsize)'));
+  assert.ok(stream.includes('video_ratecontrol_packets_per_ms(blocksize, prefixsize)'));
+  const sendBatch = winMisc.slice(winMisc.indexOf('bool send_batch('), winMisc.indexOf('bool send(send_info_t'));
+  assert.ok(sendBatch.includes('max_uso_bytes = 65507'));
+  assert.ok(sendBatch.includes('std::array<WSABUF'));
+  assert.doesNotMatch(sendBatch, /WSABUF bufs\[/);
 });
