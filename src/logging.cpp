@@ -21,6 +21,12 @@
 #include "logging.h"
 
 // conditional includes
+#ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+#endif
 #ifdef __ANDROID__
   #include <android/log.h>
 #else
@@ -50,6 +56,55 @@ bl::sources::severity_logger<int> tests(10);  // Automatic tests output
 BOOST_LOG_ATTRIBUTE_KEYWORD(severity, "Severity", int)
 
 namespace logging {
+#ifdef _WIN32
+  namespace detail {
+    bool is_windows_reparse_point(const std::filesystem::path &path, std::error_code &ec) noexcept {
+      ec.clear();
+      const DWORD attrs = GetFileAttributesW(path.c_str());
+      if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+          return false;
+        }
+        ec = std::error_code(static_cast<int>(err), std::system_category());
+        return false;
+      }
+      return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    }
+  }  // namespace detail
+#endif
+
+  namespace {
+    bool is_safe_log_target(const std::filesystem::path &log_path) noexcept {
+      if (log_path.empty()) {
+        return false;
+      }
+
+      const auto check_path = [](const std::filesystem::path &path, bool expect_directory) noexcept {
+#ifdef _WIN32
+        std::error_code reparse_error;
+        if (detail::is_windows_reparse_point(path, reparse_error) || reparse_error) {
+          return false;
+        }
+#endif
+        std::error_code status_error;
+        const auto status = std::filesystem::symlink_status(path, status_error);
+        if (status.type() == std::filesystem::file_type::not_found) {
+          return true;
+        }
+        if (status_error || status.type() == std::filesystem::file_type::symlink) {
+          return false;
+        }
+        return expect_directory ? status.type() == std::filesystem::file_type::directory : status.type() == std::filesystem::file_type::regular;
+      };
+
+      if (log_path.has_parent_path() && !check_path(log_path.parent_path(), true)) {
+        return false;
+      }
+      return check_path(log_path, false);
+    }
+  }  // namespace
+
   deinit_t::~deinit_t() {
     deinit();
   }
@@ -153,19 +208,9 @@ namespace logging {
       deinit();
     }
 
-    // Check if the log file exists and handle backup
-    std::string backup_log_file = log_file + ".backup";
-    if (std::filesystem::exists(log_file)) {
-      try {
-        // If the backup file exists, remove it
-        if (std::filesystem::exists(backup_log_file)) {
-          std::filesystem::remove(backup_log_file);
-        }
-        // Rename the current log file to the backup name
-        std::filesystem::rename(log_file, backup_log_file);
-      } catch (const std::exception &) {
-        std::cout << "Failed to rotate log file. Check the log directory and permissions." << std::endl;
-      }
+    const auto log_path = std::filesystem::path {std::u8string {log_file.begin(), log_file.end()}};
+    if (const auto rotation_error = rotate_log_file(log_path)) {
+      std::cerr << "Failed to rotate log file '" << log_file << "': " << rotation_error.message() << '\n';
     }
 
 #ifndef __ANDROID__
@@ -180,7 +225,11 @@ namespace logging {
     sink->locked_backend()->add_stream(stream);
 #endif
 
-    sink->locked_backend()->add_stream(boost::make_shared<std::ofstream>(log_file));
+    if (is_safe_log_target(log_path)) {
+      sink->locked_backend()->add_stream(boost::make_shared<std::ofstream>(log_path));
+    } else {
+      std::cerr << "Refusing to open unsafe log file path '" << log_file << "'.\n";
+    }
     sink->set_filter(severity >= min_log_level);
     sink->set_formatter(&formatter);
 

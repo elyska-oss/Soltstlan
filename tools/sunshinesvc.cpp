@@ -3,6 +3,8 @@
  * @brief Handles launching soltstlan.exe into user sessions as SYSTEM
  */
 #define WIN32_LEAN_AND_MEAN
+#include <array>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -10,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 // clang-format off
 #include <windows.h>
@@ -161,6 +164,96 @@ bool HasPrivateLogSecurity(HANDLE file, PSECURITY_DESCRIPTOR required) {
          actual->AclSize == expected->AclSize && std::memcmp(actual, expected, expected->AclSize) == 0;
 }
 
+bool IsTrustedPrivateLogHandle(HANDLE file, PSECURITY_DESCRIPTOR required) {
+  BY_HANDLE_FILE_INFORMATION info {};
+  return GetFileType(file) == FILE_TYPE_DISK &&
+         GetFileInformationByHandle(file, &info) &&
+         !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+         info.nNumberOfLinks == 1 &&
+         HasPrivateLogSecurity(file, required);
+}
+
+bool OpenVerifiedLogForRotation(const std::filesystem::path &path, PSECURITY_DESCRIPTOR required, win_handle_t &out) {
+  out.reset();
+  const auto file = CreateFileW(path.c_str(), DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return GetLastError() == ERROR_FILE_NOT_FOUND;
+  }
+  win_handle_t handle {file, CloseHandle};
+  if (!IsTrustedPrivateLogHandle(file, required)) {
+    return false;
+  }
+  out = std::move(handle);
+  return true;
+}
+
+bool DeleteVerifiedLogHandle(HANDLE file) {
+  FILE_DISPOSITION_INFO disposition {};
+  disposition.DeleteFile = TRUE;
+  return SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof(disposition)) != 0;
+}
+
+bool RenameVerifiedLogHandle(HANDLE file, const std::wstring &target_name) {
+  const std::size_t name_bytes = target_name.size() * sizeof(wchar_t);
+  const std::size_t total_bytes = offsetof(FILE_RENAME_INFO, FileName) + name_bytes + sizeof(wchar_t);
+  std::vector<std::byte> buffer(total_bytes);
+  auto *rename_info = reinterpret_cast<FILE_RENAME_INFO *>(buffer.data());
+  // Never replace an unexpected destination entry, and pass a simple file name
+  // with RootDirectory = nullptr so the rename stays strictly inside the
+  // handle's verified parent directory without re-traversing any path.
+  rename_info->ReplaceIfExists = FALSE;
+  rename_info->RootDirectory = nullptr;
+  rename_info->FileNameLength = static_cast<DWORD>(name_bytes);
+  std::memcpy(rename_info->FileName, target_name.data(), name_bytes + sizeof(wchar_t));
+  return SetFileInformationByHandle(file, FileRenameInfo, rename_info, static_cast<DWORD>(total_bytes)) != 0;
+}
+
+bool RotatePrivateLogFiles(const std::filesystem::path &config_dir, PSECURITY_DESCRIPTOR required) {
+  // Match logging::retained_log_file_count without pulling Boost.Log into sunshinesvc.
+  constexpr std::size_t kRetainedLogFileCount = 5;
+  const auto log_name = [](std::size_t generation) -> std::wstring {
+    if (generation == 0) {
+      return L"soltstlan-service.log";
+    }
+    return std::format(L"soltstlan-service.log.{}", generation);
+  };
+
+  // Open and verify every existing generation exclusively before mutating any file.
+  std::array<win_handle_t, kRetainedLogFileCount + 1> handles {
+    win_handle_t {nullptr, CloseHandle},
+    win_handle_t {nullptr, CloseHandle},
+    win_handle_t {nullptr, CloseHandle},
+    win_handle_t {nullptr, CloseHandle},
+    win_handle_t {nullptr, CloseHandle},
+    win_handle_t {nullptr, CloseHandle},
+  };
+  for (std::size_t generation = 0; generation <= kRetainedLogFileCount; ++generation) {
+    if (!OpenVerifiedLogForRotation(config_dir / log_name(generation), required, handles[generation])) {
+      return false;
+    }
+  }
+
+  if (handles[kRetainedLogFileCount]) {
+    if (!DeleteVerifiedLogHandle(handles[kRetainedLogFileCount].get())) {
+      return false;
+    }
+    // Close our exclusive handle so NTFS unlinks the oldest log before renaming .4 -> .5.
+    handles[kRetainedLogFileCount].reset();
+  }
+
+  for (std::size_t generation = kRetainedLogFileCount; generation > 0; --generation) {
+    if (!handles[generation - 1]) {
+      continue;
+    }
+    if (!RenameVerifiedLogHandle(handles[generation - 1].get(), log_name(generation))) {
+      return false;
+    }
+    handles[generation - 1].reset();
+  }
+
+  return true;
+}
+
 HANDLE OpenLogFileHandle(const std::filesystem::path &install_dir) {
   // Pin the real config directory without sharing write/delete access while
   // opening the log. A missing directory is normal before the first launch.
@@ -180,6 +273,10 @@ HANDLE OpenLogFileHandle(const std::filesystem::path &install_dir) {
     return nullptr;
   }
   const descriptor_t security {descriptor, LocalFree};
+
+  // Preserve up to five previous verified service logs before opening the current log.
+  RotatePrivateLogFiles(config_dir, descriptor);
+
   SECURITY_ATTRIBUTES attributes {sizeof(attributes), descriptor, TRUE};
   const auto log_path = config_dir / L"soltstlan-service.log";
   const auto file = CreateFileW(log_path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL, FILE_SHARE_READ, &attributes, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -189,9 +286,7 @@ HANDLE OpenLogFileHandle(const std::filesystem::path &install_dir) {
   win_handle_t log {file, CloseHandle};
 
   // OPEN_ALWAYS leaves existing data intact. Truncate only the verified handle.
-  if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info) ||
-      (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
-      info.nNumberOfLinks != 1 || !HasPrivateLogSecurity(file, descriptor) || !SetEndOfFile(file)) {
+  if (!IsTrustedPrivateLogHandle(file, descriptor) || !SetEndOfFile(file)) {
     return nullptr;
   }
   return log.release();
