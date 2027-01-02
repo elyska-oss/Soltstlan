@@ -162,6 +162,15 @@ const showGamepad = computed(() => props.platform !== 'windows' || props.windows
               default="true"
     ></Checkbox>
 
+    <!-- Relative Mouse Sensitivity -->
+    <div class="mb-3" v-if="config.mouse === 'enabled'">
+      <label for="mouse_sensitivity" class="form-label">{{ $t('config.mouse_sensitivity') }}</label>
+      <input type="number" class="form-control" id="mouse_sensitivity" placeholder="1.0"
+             min="0.1" max="10" step="0.1"
+             v-model="config.mouse_sensitivity" />
+      <div class="form-text">{{ $t('config.mouse_sensitivity_desc') }}</div>
+    </div>
+
     <!-- High resolution scrolling support -->
     <Checkbox v-if="config.mouse === 'enabled'"
               class="mb-3"

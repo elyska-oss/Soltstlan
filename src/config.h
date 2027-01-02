@@ -146,6 +146,7 @@ namespace config {
       refresh_rate_option_e refresh_rate_option;
       std::string manual_refresh_rate;  ///< Manual refresh rate in case `refresh_rate_option == refresh_rate_option_e::manual`.
       hdr_option_e hdr_option;
+      int dpi_scale;  ///< Optional Windows DPI scaling percentage (0 = disabled, or standard Windows step 100..500).
       std::chrono::milliseconds config_revert_delay;  ///< Time to wait until settings are reverted (after stream ends/app exists).
       bool config_revert_on_disconnect;  ///< Specify whether to revert display configuration on client disconnect.
       mode_remapping_t mode_remapping;
@@ -225,6 +226,7 @@ namespace config {
     bool keyboard;
     bool key_rightalt_to_key_win;
     bool mouse;
+    double mouse_sensitivity;  ///< Relative mouse movement multiplier (0.1..10.0, default 1.0).
     bool controller;
 
     bool always_send_scancodes;

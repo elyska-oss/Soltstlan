@@ -29,6 +29,7 @@
 
 // platform-specific includes
 #ifdef _WIN32
+  #include "platform/windows/dpi_scale.h"
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
@@ -740,7 +741,15 @@ namespace display_device {
      */
     void try_revert_settings(const bool try_once, StringSet &tried_out_devices, const std::shared_ptr<watched_settings_persistence_t> &persistence_watch, SettingsManagerInterface &settings_iface, SchedulerStopToken &stop_token) {
       if (try_once) {
+#ifdef _WIN32
+        const bool dpi_reverted = platf::dpi_scale::revert();
+#endif
         std::ignore = settings_iface.revertSettings();
+#ifdef _WIN32
+        if (!dpi_reverted) {
+          std::ignore = platf::dpi_scale::revert();
+        }
+#endif
         stop_token.requestStop();
         return;
       }
@@ -766,11 +775,21 @@ namespace display_device {
         return;
       }
 
+#ifdef _WIN32
+      bool dpi_reverted = platf::dpi_scale::revert();
+#else
+      constexpr bool dpi_reverted = true;
+#endif
       using enum SettingsManagerInterface::RevertResult;
       const auto result {settings_iface.revertSettings()};
+#ifdef _WIN32
+      if (!dpi_reverted) {
+        dpi_reverted = platf::dpi_scale::revert();
+      }
+#endif
       // A saved record after success means an unplugged display still has HDR, mode, or primary settings to restore.
       const bool restores_pending {persistence_watch && persistence_watch->has_pending_restores()};
-      if (result == Ok && !restores_pending) {
+      if (result == Ok && !restores_pending && dpi_reverted) {
         stop_token.requestStop();
         return;
       }
@@ -789,6 +808,31 @@ namespace display_device {
       }
       tried_out_devices.swap(available_devices);
     }
+
+#ifdef _WIN32
+    void configure_display_with_dpi(const SingleDisplayConfiguration &config, const int effective_dpi, const bool revert_dpi_if_disabled) {
+      std::lock_guard lock {DD_DATA.mutex};
+      if (!DD_DATA.sm_instance) {
+        return;
+      }
+
+      DD_DATA.sm_instance->schedule([config, effective_dpi, revert_dpi_if_disabled](auto &settings_iface, auto &stop_token) {
+        const auto apply_result = settings_iface.applySettings(config);
+        if (apply_result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
+          return;
+        }
+        if (apply_result == SettingsManagerInterface::ApplyResult::Ok) {
+          if (effective_dpi > 0) {
+            platf::dpi_scale::apply(config.m_device_id, effective_dpi, true);
+          } else if (revert_dpi_if_disabled) {
+            platf::dpi_scale::revert();
+          }
+        }
+        stop_token.requestStop();
+      },
+                                    {.m_sleep_durations = {DEFAULT_RETRY_INTERVAL}});
+    }
+#endif
 
     /**
      * @brief Reverts the configuration based on the provided option.
@@ -822,6 +866,10 @@ namespace display_device {
 
   std::unique_ptr<platf::deinit_t> init(const std::filesystem::path &persistence_filepath, const config::video_t &video_config) {
     std::lock_guard lock {DD_DATA.mutex};
+#ifdef _WIN32
+    const auto dpi_persistence_path = persistence_filepath.empty() ? std::filesystem::path {} : persistence_filepath.parent_path() / "dpi_scale.state";
+    platf::dpi_scale::init(dpi_persistence_path);
+#endif
     // We can support re-init without any issues, however we should make sure to clean up first!
     if (video_config.dd.configuration_option == config::video_t::dd_t::config_option_e::disabled) {
       if (!persistence_filepath.empty() && std::filesystem::exists(persistence_filepath)) {
@@ -866,6 +914,9 @@ namespace display_device {
 
         DD_DATA.sm_instance = nullptr;
         DD_DATA.persistence_watch.reset();
+#ifdef _WIN32
+        platf::dpi_scale::shutdown();
+#endif
       }
     };
 
@@ -902,13 +953,38 @@ namespace display_device {
   }
 
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+#ifdef _WIN32
+    const int effective_dpi = session.virtual_display ?
+                                platf::dpi_scale::DPI_SCALE_DISABLED :
+                                platf::dpi_scale::effective_dpi_scale(video_config.dd.dpi_scale, session.dpi_scale);
+#endif
     const auto result { parse_configuration(video_config, session) };
     if (const auto *parsed_config { std::get_if<SingleDisplayConfiguration>(&result) }; parsed_config) {
+#ifdef _WIN32
+      configure_display_with_dpi(*parsed_config, effective_dpi, !session.virtual_display);
+#else
       configure_display(*parsed_config);
+#endif
       return;
     }
 
     if (const auto *disabled {std::get_if<configuration_disabled_tag_t>(&result)}; disabled) {
+#ifdef _WIN32
+      if (effective_dpi > 0) {
+        std::lock_guard lock {DD_DATA.mutex};
+        if (DD_DATA.sm_instance) {
+          // Stop any delayed revert before applying standalone DPI scaling.
+          DD_DATA.sm_instance->execute([target = video_config.output_name, effective_dpi](auto &settings_iface, auto &stop_token) {
+            stop_token.requestStop();
+            std::ignore = settings_iface.revertSettings();
+            platf::dpi_scale::apply(target, effective_dpi, true);
+          });
+        } else {
+          platf::dpi_scale::apply(video_config.output_name, effective_dpi, true);
+        }
+        return;
+      }
+#endif
       revert_configuration();
       return;
     }
@@ -941,6 +1017,9 @@ namespace display_device {
 
   bool reset_persistence() {
     std::lock_guard lock {DD_DATA.mutex};
+#ifdef _WIN32
+    platf::dpi_scale::reset_persistence();
+#endif
     if (!DD_DATA.sm_instance) {
       // Platform is not supported, assume success.
       return true;

@@ -34,10 +34,12 @@
 #include "file_handler.h"
 #include "globals.h"
 #include "httpcommon.h"
+#include "input_mouse_sensitivity.h"
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "platform/windows/dpi_scale_policy.h"
 #include "process.h"
 #include "rtsp.h"
 #include "utility.h"
@@ -849,6 +851,14 @@ namespace confighttp {
       bool enable_legacy_ordering = input_tree.value("enable_legacy_ordering", true);
       bool allow_client_commands = input_tree.value("allow_client_commands", false);
       bool always_use_virtual_display = input_tree.value("always_use_virtual_display", false);
+      int dpi_scale = platf::dpi_scale::CLIENT_DPI_FOLLOW_GLOBAL;
+      if (input_tree.contains("dpi_scale") && input_tree.at("dpi_scale").is_number_integer()) {
+        dpi_scale = platf::dpi_scale::sanitize_client_dpi_scale(input_tree.at("dpi_scale").get<int>());
+      }
+      double mouse_sensitivity = input::CLIENT_MOUSE_SENSITIVITY_FOLLOW_GLOBAL;
+      if (input_tree.contains("mouse_sensitivity") && input_tree.at("mouse_sensitivity").is_number()) {
+        mouse_sensitivity = input::sanitize_client_mouse_sensitivity(input_tree.at("mouse_sensitivity").get<double>());
+      }
       auto do_cmds = nvhttp::extract_command_entries(input_tree, "do");
       auto undo_cmds = nvhttp::extract_command_entries(input_tree, "undo");
       const auto perm = nvhttp::parse_client_permissions(input_tree.at("perm"));
@@ -866,7 +876,9 @@ namespace confighttp {
         enable_legacy_ordering,
         allow_client_commands,
         always_use_virtual_display,
-        input_tree.value("confirm_full_access", false)
+        input_tree.value("confirm_full_access", false),
+        dpi_scale,
+        mouse_sensitivity
       );
       send_response(response, output_tree);
     } catch (const std::exception &) {

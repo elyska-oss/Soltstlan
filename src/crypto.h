@@ -66,6 +66,8 @@ namespace crypto {
     bool enable_legacy_ordering;
     bool allow_client_commands;
     bool always_use_virtual_display;
+    int dpi_scale {-1};  ///< Per-client Windows DPI override: -1 = follow global, 0 = disabled, 100..500 = percentage.
+    double mouse_sensitivity {0.0};  ///< Per-client relative mouse multiplier: 0.0 = follow global, 0.1..10.0 = override.
   };
 
   using p_named_cert_t = std::shared_ptr<named_cert_t>;

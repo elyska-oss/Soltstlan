@@ -95,6 +95,22 @@ namespace {
     EXPECT_EQ(small_width, 1920);
     EXPECT_EQ(small_height, 1080);
 
+    config::video.dd.dpi_scale = 0;
+    config::input.mouse_sensitivity = 1.0;
+    config::apply_config_for_test(
+      "dd_dpi_scale = 200\n"
+      "mouse_sensitivity = 1.75\n"
+    );
+    EXPECT_EQ(config::video.dd.dpi_scale, 200);
+    EXPECT_DOUBLE_EQ(config::input.mouse_sensitivity, 1.75);
+
+    config::apply_config_for_test(
+      "dd_dpi_scale = 137\n"
+      "mouse_sensitivity = 25.0\n"
+    );
+    EXPECT_EQ(config::video.dd.dpi_scale, 0);
+    EXPECT_DOUBLE_EQ(config::input.mouse_sensitivity, 1.75);
+
     config::video = original_video;
     config::stream = original_stream;
     config::input = original_input;

@@ -26,9 +26,11 @@
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "httpcommon.h"
+#include "input_mouse_sensitivity.h"
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "platform/windows/dpi_scale_policy.h"
 #include "rtsp.h"
 #include "utility.h"
 #include "video.h"
@@ -519,6 +521,7 @@ namespace config {
       video_t::dd_t::refresh_rate_option_e::automatic,  // refresh_rate_option
       {},  // manual_refresh_rate
       video_t::dd_t::hdr_option_e::automatic,  // hdr_option
+      platf::dpi_scale::DPI_SCALE_DISABLED,  // dpi_scale
       3s,  // config_revert_delay
       {},  // config_revert_on_disconnect
       {},  // mode_remapping
@@ -588,6 +591,7 @@ namespace config {
     true,  // keyboard enabled
     false,  // key_rightalt_to_key_win
     true,  // mouse enabled
+    input::DEFAULT_MOUSE_SENSITIVITY,  // mouse_sensitivity
     true,  // controller enabled
     true,  // always send scancodes
     true,  // high resolution scrolling
@@ -1317,6 +1321,11 @@ namespace config {
     string_f(vars, "dd_manual_refresh_rate", video.dd.manual_refresh_rate);
     generic_f(vars, "dd_hdr_option", video.dd.hdr_option, dd::hdr_option_from_view);
     {
+      int dpi = video.dd.dpi_scale;
+      int_f(vars, "dd_dpi_scale", dpi);
+      video.dd.dpi_scale = platf::dpi_scale::sanitize_global_dpi_scale(dpi);
+    }
+    {
       int value = -1;
       int_between_f(vars, "dd_config_revert_delay", value, {0, std::numeric_limits<int>::max()});
       if (value >= 0) {
@@ -1418,6 +1427,7 @@ namespace config {
     bool_f(vars, "ds5_inputtino_randomize_mac", input.ds5_inputtino_randomize_mac);
 
     bool_f(vars, "mouse", input.mouse);
+    double_between_f(vars, "mouse_sensitivity", input.mouse_sensitivity, {input::MIN_MOUSE_SENSITIVITY, input::MAX_MOUSE_SENSITIVITY});
     bool_f(vars, "keyboard", input.keyboard);
     bool_f(vars, "controller", input.controller);
 #if defined(_WIN32) && !defined(SOLTSTLAN_ENABLE_VIGEM)

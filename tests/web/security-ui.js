@@ -10,7 +10,8 @@ const web = resolve(process.env.SOLTSTLAN_TEST_WEB_DIR || 'build/assets/web');
 const origin = 'https://soltstlan.invalid';
 const device = {
   name: 'Fixture', uuid: 'fixture-1', perm: 0x03000000, display_mode: '',
-  allow_client_commands: false, always_use_virtual_display: false, enable_legacy_ordering: true
+  allow_client_commands: false, always_use_virtual_display: false, enable_legacy_ordering: true,
+  dpi_scale: -1, mouse_sensitivity: 0
 };
 let browser;
 before(async () => {
@@ -526,4 +527,32 @@ test('takeover requires confirmation, locks the TV, and Auto and remove are expl
   assert.deepEqual(dialogs.at(-1), ['confirm', strings.confirm_disable]);
   assert.deepEqual(posts.at(-1).body, { action: 'disable' });
   await button('setup').waitFor();
+});
+
+test('DPI scaling and relative mouse sensitivity save independently globally and per client', async t => {
+  const { page, posts } = await open(t, '/config.html#av', 'zh');
+  const dpi = page.locator('#dd_dpi_scale');
+  assert.equal(await dpi.inputValue(), '0');
+  await dpi.selectOption('200');
+  await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
+  assert.equal(posts.at(-1).body.dd_dpi_scale, '200');
+  assert.equal(Object.hasOwn(posts.at(-1).body, 'mouse_sensitivity'), false);
+
+  await page.goto(origin + '/config.html#input');
+  const sensitivity = page.locator('#mouse_sensitivity');
+  assert.equal(await sensitivity.inputValue(), '1');
+  await sensitivity.fill('1.6');
+  await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
+  assert.equal(posts.at(-1).body.mouse_sensitivity, 1.6);
+  assert.equal(Object.hasOwn(posts.at(-1).body, 'dd_dpi_scale'), false);
+
+  await page.goto(origin + '/pin.html#PIN');
+  await page.locator('#client-list .btn-primary').click();
+  assert.equal(await page.locator('#client_dpi_scale').inputValue(), '-1');
+  assert.equal(await page.locator('#client_mouse_sensitivity').inputValue(), '');
+  await page.locator('#client_dpi_scale').selectOption('300');
+  await page.locator('#client_mouse_sensitivity').fill('1.8');
+  await submit(page, page.locator('#client-list .btn-success:has(.fa-check)'), '/api/clients/update');
+  assert.equal(posts.at(-1).body.dpi_scale, 300);
+  assert.equal(posts.at(-1).body.mouse_sensitivity, 1.8);
 });

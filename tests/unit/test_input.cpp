@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -22,6 +23,7 @@ extern "C" {
 // local includes
 #include <src/config.h>
 #include <src/input.h>
+#include <src/input_mouse_sensitivity.h>
 #include <src/permissions.h>
 #include <src/utility.h>
 
@@ -268,4 +270,53 @@ TEST_F(InputQueueAndMouseTest, RetargetsRelativeMouseFromLatestStreamGeometry) {
   EXPECT_EQ(relative_mouse_events_.back().delta_y, 9);
   EXPECT_EQ(relative_mouse_events_.back().touch_port->offset_x, 0);
   EXPECT_EQ(relative_mouse_events_.back().touch_port->env_offset_x, -1920);
+}
+
+TEST_F(InputQueueAndMouseTest, ScalesRelativeMouseWithFractionalAccumulationAndClientOverride) {
+  config::input.mouse_sensitivity = 1.5;
+
+  auto global_stream = input::alloc(std::make_shared<safe::mail_raw_t>());
+  ASSERT_NE(global_stream, nullptr);
+
+  // 1 * 1.5 = 1.5 -> emits 1, carries +0.5; second 1 * 1.5 + 0.5 = 2.0 -> emits 2.
+  input::testing::send_relative_mouse_packet(global_stream, 1, -1);
+  input::testing::send_relative_mouse_packet(global_stream, 1, -1);
+  ASSERT_EQ(relative_mouse_events_.size(), 2U);
+  EXPECT_EQ(relative_mouse_events_[0].delta_x, 1);
+  EXPECT_EQ(relative_mouse_events_[0].delta_y, -1);
+  EXPECT_EQ(relative_mouse_events_[1].delta_x, 2);
+  EXPECT_EQ(relative_mouse_events_[1].delta_y, -2);
+
+  // Per-client override replaces global sensitivity independently.
+  relative_mouse_events_.clear();
+  auto slow_client_stream = input::alloc(std::make_shared<safe::mail_raw_t>(), 0.5);
+  ASSERT_NE(slow_client_stream, nullptr);
+
+  // First +1 * 0.5 = 0.5 -> suppressed (no zero-delta OS event), remainder preserved.
+  input::testing::send_relative_mouse_packet(slow_client_stream, 1, 0);
+  EXPECT_TRUE(relative_mouse_events_.empty());
+
+  // Second +1 * 0.5 + 0.5 = 1.0 -> emits +1 cleanly.
+  input::testing::send_relative_mouse_packet(slow_client_stream, 1, 0);
+  ASSERT_EQ(relative_mouse_events_.size(), 1U);
+  EXPECT_EQ(relative_mouse_events_[0].delta_x, 1);
+  EXPECT_EQ(relative_mouse_events_[0].delta_y, 0);
+
+  // Direct unit coverage for sanitization, reset and clamping.
+  EXPECT_DOUBLE_EQ(input::sanitize_global_mouse_sensitivity(std::numeric_limits<double>::quiet_NaN()), 1.0);
+  EXPECT_DOUBLE_EQ(input::sanitize_global_mouse_sensitivity(0.01), 0.1);
+  EXPECT_DOUBLE_EQ(input::sanitize_global_mouse_sensitivity(42.0), 10.0);
+  EXPECT_DOUBLE_EQ(input::sanitize_client_mouse_sensitivity(0.0), 0.0);
+  EXPECT_DOUBLE_EQ(input::sanitize_client_mouse_sensitivity(-3.0), 0.0);
+  EXPECT_DOUBLE_EQ(input::effective_mouse_sensitivity(1.5, 0.0), 1.5);
+  EXPECT_DOUBLE_EQ(input::effective_mouse_sensitivity(1.5, 2.5), 2.5);
+
+  input::relative_mouse_scaler_t scaler;
+  const auto clamped = scaler.scale(20000, -20000, 10.0);
+  EXPECT_EQ(clamped.first, 32767);
+  EXPECT_EQ(clamped.second, -32767);
+  scaler.reset();
+  const auto exact = scaler.scale(7, -9, 1.0);
+  EXPECT_EQ(exact.first, 7);
+  EXPECT_EQ(exact.second, -9);
 }

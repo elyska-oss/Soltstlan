@@ -229,6 +229,31 @@ function addRemappingEntry() {
           <option value="disabled">{{ $t('config.dd_hdr_option_disabled') }}</option>
           <option value="auto">{{ $t('config.dd_hdr_option_auto') }}</option>
         </select>
+
+        <!-- DPI scaling option -->
+        <div class="mb-3">
+          <label for="dd_dpi_scale" class="form-label">
+            {{ $t('config.dd_dpi_scale') }}
+          </label>
+          <select id="dd_dpi_scale" class="form-select" v-model="config.dd_dpi_scale">
+            <option value="0">{{ $t('_common.disabled_def') }}</option>
+            <option value="100">100%</option>
+            <option value="125">125%</option>
+            <option value="150">150%</option>
+            <option value="175">175%</option>
+            <option value="200">200%</option>
+            <option value="225">225%</option>
+            <option value="250">250%</option>
+            <option value="300">300%</option>
+            <option value="350">350%</option>
+            <option value="400">400%</option>
+            <option value="450">450%</option>
+            <option value="500">500%</option>
+          </select>
+          <div class="form-text">
+            {{ $t('config.dd_dpi_scale_desc') }}
+          </div>
+        </div>
         <!-- HDR toggle -->
         <!-- <label for="dd_wa_hdr_toggle_delay" class="form-label">
           {{ $t('config.dd_wa_hdr_toggle_delay') }}

@@ -25,6 +25,7 @@ extern "C" {
 #include "config.h"
 #include "globals.h"
 #include "input.h"
+#include "input_mouse_sensitivity.h"
 #include "input_validation.h"
 #include "logging.h"
 #include "physical_display.h"
@@ -230,7 +231,8 @@ namespace input {
 
     input_t(
       safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event,
-      platf::feedback_queue_t feedback_queue
+      platf::feedback_queue_t feedback_queue,
+      double mouse_sensitivity_override
     ):
         shortcutFlags {},
         gamepads(MAX_GAMEPADS),
@@ -240,7 +242,9 @@ namespace input {
         mouse_left_button_timeout {},
         touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f},
         accumulated_vscroll_delta {},
-        accumulated_hscroll_delta {} {
+        accumulated_hscroll_delta {},
+        mouse_sensitivity_override {sanitize_client_mouse_sensitivity(mouse_sensitivity_override)},
+        mouse_scaler {} {
     }
 
     // Keep track of alt+ctrl+shift key combo
@@ -283,6 +287,8 @@ namespace input {
 
     int32_t accumulated_vscroll_delta;
     int32_t accumulated_hscroll_delta;
+    double mouse_sensitivity_override {CLIENT_MOUSE_SENSITIVITY_FOLLOW_GLOBAL};
+    relative_mouse_scaler_t mouse_scaler {};
   };
 
   /**
@@ -572,8 +578,13 @@ namespace input {
 
     input->delay_left_release = false;
     refresh_touch_port(input);
-    const auto delta_x = util::endian::big(packet->deltaX);
-    const auto delta_y = util::endian::big(packet->deltaY);
+    const auto raw_delta_x = util::endian::big(packet->deltaX);
+    const auto raw_delta_y = util::endian::big(packet->deltaY);
+    const double sensitivity = effective_mouse_sensitivity(config::input.mouse_sensitivity, input->mouse_sensitivity_override);
+    const auto [delta_x, delta_y] = input->mouse_scaler.scale(raw_delta_x, raw_delta_y, sensitivity);
+    if ((raw_delta_x != 0 || raw_delta_y != 0) && delta_x == 0 && delta_y == 0) {
+      return;
+    }
     if (input->touch_port) {
       emit_relative_mouse(platform_touch_port(input->touch_port), delta_x, delta_y);
     } else {
@@ -1875,6 +1886,7 @@ namespace input {
     input->shortcutFlags = 0;
     input->left_alt_pressed = false;
     input->right_alt_pressed = false;
+    input->mouse_scaler.reset();
 #ifdef _WIN32
     if (input->physical) {
       // Destroy synthetic devices on the worker that runs their raw-pointer
@@ -1961,10 +1973,11 @@ namespace input {
     return true;
   }
 
-  std::shared_ptr<input_t> alloc(safe::mail_t mail) {
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, double mouse_sensitivity) {
     auto input = std::make_shared<input_t>(
       mail->event<input::touch_port_t>(mail::touch_port),
-      mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback)
+      mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback),
+      mouse_sensitivity
     );
 
     // Workaround to ensure new frames will be captured when a client connects

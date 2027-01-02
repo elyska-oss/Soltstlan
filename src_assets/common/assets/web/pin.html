@@ -105,6 +105,44 @@
               <div class="form-text">{{ $t('pin.display_mode_override_desc') }} <a href="https://github.com/elyska-oss/Soltstlan/blob/master/docs/architecture.md#display-mode-override" target="_blank">{{ $t('_common.learn_more') }}</a></div>
             </div>
 
+            <!-- Display DPI Scale Override -->
+            <div class="mb-3" v-if="platform === 'windows'">
+              <label for="client_dpi_scale" class="form-label">{{ $t('pin.dpi_scale') }}</label>
+              <select id="client_dpi_scale" class="form-select" v-model="client.editDpiScale">
+                <option value="-1">{{ $t('pin.dpi_scale_follow_global') }}</option>
+                <option value="0">{{ $t('_common.disabled') }}</option>
+                <option value="100">100%</option>
+                <option value="125">125%</option>
+                <option value="150">150%</option>
+                <option value="175">175%</option>
+                <option value="200">200%</option>
+                <option value="225">225%</option>
+                <option value="250">250%</option>
+                <option value="300">300%</option>
+                <option value="350">350%</option>
+                <option value="400">400%</option>
+                <option value="450">450%</option>
+                <option value="500">500%</option>
+              </select>
+              <div class="form-text">{{ $t('pin.dpi_scale_desc') }}</div>
+            </div>
+
+            <!-- Relative Mouse Sensitivity Override -->
+            <div class="mb-3">
+              <label for="client_mouse_sensitivity" class="form-label">{{ $t('pin.mouse_sensitivity') }}</label>
+              <input
+                type="number"
+                class="form-control"
+                id="client_mouse_sensitivity"
+                min="0"
+                max="10"
+                step="0.1"
+                v-model="client.editMouseSensitivity"
+                :placeholder="$t('pin.mouse_sensitivity_follow_global')"
+              />
+              <div class="form-text">{{ $t('pin.mouse_sensitivity_desc') }}</div>
+            </div>
+
             <!-- Allow client commands -->
             <Checkbox class="mb-3"
                       id="allow_client_commands"
@@ -393,6 +431,8 @@
         client.editEnableLegacyOrdering = client.enable_legacy_ordering;
         client.editAlwaysUseVirtualDisplay = client.always_use_virtual_display;
         client.editDisplayMode = client.display_mode;
+        client.editDpiScale = String(client.dpi_scale ?? -1);
+        client.editMouseSensitivity = client.mouse_sensitivity > 0 ? client.mouse_sensitivity : '';
         client.edit_do = JSON.parse(JSON.stringify(client.do || []));
         client.edit_undo = JSON.parse(JSON.stringify(client.undo || []));
         currentEditingClient = client;
@@ -403,6 +443,8 @@
         client.editPerm = client.perm;
         client.editName = client.name;
         client.editDisplayMode = client.display_mode;
+        client.editDpiScale = String(client.dpi_scale ?? -1);
+        client.editMouseSensitivity = client.mouse_sensitivity > 0 ? client.mouse_sensitivity : '';
         client.editAllowClientCommands = client.allow_client_commands;
         client.editEnableLegacyOrdering = client.enable_legacy_ordering;
         client.editAlwaysUseVirtualDisplay = client.always_use_virtual_display;
@@ -419,10 +461,14 @@
         if (grantFull && !window.confirm(this.i18n.t('pin.confirm_full_access'))) return;
         client.editing = false;
         currentEditingClient = null;
+        const parsedDpiScale = Number.parseInt(client.editDpiScale, 10);
+        const parsedMouseSensitivity = Number.parseFloat(client.editMouseSensitivity);
         const editedClient = {
           uuid: client.uuid,
           name: client.editName,
           display_mode: client.editDisplayMode.trim(),
+          dpi_scale: Number.isInteger(parsedDpiScale) ? parsedDpiScale : -1,
+          mouse_sensitivity: Number.isFinite(parsedMouseSensitivity) && parsedMouseSensitivity > 0 ? parsedMouseSensitivity : 0,
           allow_client_commands: client.editAllowClientCommands,
           enable_legacy_ordering: client.editEnableLegacyOrdering,
           always_use_virtual_display: client.editAlwaysUseVirtualDisplay,
@@ -581,7 +627,9 @@
                 undo,
                 allow_client_commands,
                 always_use_virtual_display,
-                enable_legacy_ordering
+                enable_legacy_ordering,
+                dpi_scale,
+                mouse_sensitivity
               }) => {
                 const permInt = parseInt(perm, 10);
                 return {
@@ -595,7 +643,9 @@
                   undo,
                   allow_client_commands,
                   enable_legacy_ordering,
-                  always_use_virtual_display
+                  always_use_virtual_display,
+                  dpi_scale: Number.isInteger(dpi_scale) ? dpi_scale : -1,
+                  mouse_sensitivity: typeof mouse_sensitivity === 'number' && Number.isFinite(mouse_sensitivity) ? mouse_sensitivity : 0
                 }
               })
               currentEditingClient = null;

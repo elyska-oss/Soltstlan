@@ -369,6 +369,8 @@ namespace nvhttp {
     const bool enable_legacy_ordering,
     const bool allow_client_commands,
     const bool always_use_virtual_display,
-    const bool confirm_full_access
+    const bool confirm_full_access,
+    const int dpi_scale = -1,
+    const double mouse_sensitivity = 0.0
   );
 }  // namespace nvhttp

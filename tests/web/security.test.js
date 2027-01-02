@@ -232,3 +232,27 @@ test('new upstream Web UI settings have matching English and Chinese locales', (
     assert.ok(router.slice(start, start + 240).includes('if (!authenticate(response, request))'));
   }
 });
+
+test('DPI scaling and relative mouse sensitivity enforce security boundaries and localized labels', () => {
+  const en = JSON.parse(read('src_assets/common/assets/web/public/assets/locale/en.json'));
+  const zh = JSON.parse(read('src_assets/common/assets/web/public/assets/locale/zh.json'));
+  for (const [section, keys] of [
+    ['config', ['dd_dpi_scale', 'dd_dpi_scale_desc', 'mouse_sensitivity', 'mouse_sensitivity_desc']],
+    ['pin', ['dpi_scale', 'dpi_scale_desc', 'dpi_scale_follow_global', 'mouse_sensitivity', 'mouse_sensitivity_desc', 'mouse_sensitivity_follow_global']],
+  ]) {
+    for (const key of keys) {
+      assert.ok(en[section][key], `missing en.json ${section}.${key}`);
+      assert.ok(zh[section][key], `missing zh.json ${section}.${key}`);
+    }
+  }
+  const winMisc = read('src/platform/windows/misc.cpp');
+  const helperStart = winMisc.indexOf('std::error_code run_as_console_user(');
+  assert.ok(helperStart >= 0);
+  const helper = winMisc.slice(helperStart, helperStart + 1200);
+  assert.ok(helper.includes('retrieve_users_token(false)'));
+  assert.doesNotMatch(helper, /retrieve_users_token\(true\)/);
+  const dpiScale = read('src/platform/windows/dpi_scale.cpp');
+  assert.ok(dpiScale.includes('is_windows_reparse_point('));
+  assert.ok(dpiScale.includes('symlink_status('));
+  assert.ok(dpiScale.includes('run_as_console_user('));
+});

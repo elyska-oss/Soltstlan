@@ -43,6 +43,7 @@
 
 #ifdef _WIN32
   #include "env_block_policy.h"
+  #include "platform/windows/dpi_scale.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/utils.h"
 #endif
@@ -369,6 +370,9 @@ namespace proc {
     // It is already handled by Windows properly.
     if (this->virtual_display) {
       display_device::reset_persistence();
+      if (const int effective_dpi = platf::dpi_scale::effective_dpi_scale(config::video.dd.dpi_scale, launch_session->dpi_scale); effective_dpi > 0) {
+        platf::dpi_scale::apply(this->display_name, effective_dpi, false);
+      }
     }
 
 #else

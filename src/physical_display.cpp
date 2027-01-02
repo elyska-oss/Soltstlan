@@ -9,6 +9,7 @@
 #include "logging.h"
 #include "physical_display_policy.h"
 #include "platform/common.h"
+#include "platform/windows/dpi_scale.h"
 #include "platform/windows/physical_audio.h"
 #include "process.h"
 #include "rtsp.h"
@@ -157,6 +158,9 @@ namespace physical_display {
     void finish_locked() {
       allowed = false;
       pending_until = {};
+      if (!route.capture.empty()) {
+        platf::dpi_scale::revert();
+      }
       route.finish();
       finishing = false;
       publish();
@@ -350,6 +354,9 @@ namespace physical_display {
           stop_viewers();
           state.lock();
         }
+        if (lock && !route.capture.empty()) {
+          platf::dpi_scale::revert();
+        }
         error = route.lock(lock);
         if (lock) {
           if (!error.empty()) finish_locked();
@@ -445,6 +452,13 @@ namespace physical_display {
     if (!error.empty()) {
       BOOST_LOG(warning) << "Physical display request denied: " << error;
       return false;
+    }
+    const int effective_dpi = platf::dpi_scale::effective_dpi_scale(config::video.dd.dpi_scale, session.dpi_scale);
+    if (effective_dpi > 0) {
+      const auto &target_display = !route.capture.empty() ? route.capture : route.profile.plug;
+      platf::dpi_scale::apply(target_display, effective_dpi, true);
+    } else {
+      platf::dpi_scale::revert();
     }
     session.display_generation = route.generation;
     if (!additional) pending_until = port.now() + config::stream.ping_timeout + 2s;

@@ -28,11 +28,13 @@
 #include "file_handler.h"
 #include "globals.h"
 #include "httpcommon.h"
+#include "input_mouse_sensitivity.h"
 #include "logging.h"
 #include "physical_display.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "platform/windows/dpi_scale_policy.h"
 #include "process.h"
 #include "rtsp.h"
 #include "stream.h"
@@ -401,6 +403,8 @@ namespace nvhttp {
         named_cert_node["enable_legacy_ordering"] = named_cert_p->enable_legacy_ordering;
         named_cert_node["allow_client_commands"] = named_cert_p->allow_client_commands;
         named_cert_node["always_use_virtual_display"] = named_cert_p->always_use_virtual_display;
+        named_cert_node["dpi_scale"] = named_cert_p->dpi_scale;
+        named_cert_node["mouse_sensitivity"] = named_cert_p->mouse_sensitivity;
 
         // Add "do" commands if available.
         if (!named_cert_p->do_cmds.empty()) {
@@ -530,6 +534,12 @@ namespace nvhttp {
         named_cert_p->enable_legacy_ordering = el.value("enable_legacy_ordering", true);
         named_cert_p->allow_client_commands = el.contains("allow_client_commands") && el.at("allow_client_commands") == true;
         named_cert_p->always_use_virtual_display = el.value("always_use_virtual_display", false);
+        named_cert_p->dpi_scale = platf::dpi_scale::sanitize_client_dpi_scale(
+          el.contains("dpi_scale") && el.at("dpi_scale").is_number_integer() ? el.at("dpi_scale").get<int>() : platf::dpi_scale::CLIENT_DPI_FOLLOW_GLOBAL
+        );
+        named_cert_p->mouse_sensitivity = input::sanitize_client_mouse_sensitivity(
+          el.contains("mouse_sensitivity") && el.at("mouse_sensitivity").is_number() ? el.at("mouse_sensitivity").get<double>() : input::CLIENT_MOUSE_SENSITIVITY_FOLLOW_GLOBAL
+        );
         // Load command entries for "do" and "undo" keys.
         named_cert_p->do_cmds = extract_command_entries(el, "do");
         named_cert_p->undo_cmds = extract_command_entries(el, "undo");
@@ -671,6 +681,8 @@ namespace nvhttp {
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     launch_session->virtual_display = util::from_view(get_arg(args, "virtualDisplay", "0")) || named_cert_p->always_use_virtual_display;
     launch_session->scale_factor = util::from_view(get_arg(args, "scaleFactor", "100"));
+    launch_session->dpi_scale = named_cert_p->dpi_scale;
+    launch_session->mouse_sensitivity = named_cert_p->mouse_sensitivity;
 
     launch_session->client_do_cmds = named_cert_p->do_cmds;
     launch_session->client_undo_cmds = named_cert_p->undo_cmds;
@@ -1258,6 +1270,8 @@ namespace nvhttp {
       named_cert_node["enable_legacy_ordering"] = named_cert->enable_legacy_ordering;
       named_cert_node["allow_client_commands"] = named_cert->allow_client_commands;
       named_cert_node["always_use_virtual_display"] = named_cert->always_use_virtual_display;
+      named_cert_node["dpi_scale"] = named_cert->dpi_scale;
+      named_cert_node["mouse_sensitivity"] = named_cert->mouse_sensitivity;
 
       // Add "do" commands if available
       if (!named_cert->do_cmds.empty()) {
@@ -2089,7 +2103,9 @@ namespace nvhttp {
     const bool enable_legacy_ordering,
     const bool allow_client_commands,
     const bool always_use_virtual_display,
-    const bool confirm_full_access
+    const bool confirm_full_access,
+    const int dpi_scale,
+    const double mouse_sensitivity
   ) {
     std::lock_guard lock(rtsp_stream::authorization_mutex);
 
@@ -2111,6 +2127,8 @@ namespace nvhttp {
         replacement->enable_legacy_ordering = enable_legacy_ordering;
         replacement->allow_client_commands = allow_client_commands;
         replacement->always_use_virtual_display = always_use_virtual_display;
+        replacement->dpi_scale = platf::dpi_scale::sanitize_client_dpi_scale(dpi_scale);
+        replacement->mouse_sensitivity = input::sanitize_client_mouse_sensitivity(mouse_sensitivity);
         named_cert_p->grant.revoke();
         rtsp_stream::revoke_sessions(uuid);
         *it = std::move(replacement);

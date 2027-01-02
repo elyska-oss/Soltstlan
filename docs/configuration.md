@@ -656,6 +656,33 @@ The standard Windows build omits ViGEmClient and the ViGEmBus installer. Setting
     </tr>
 </table>
 
+### mouse_sensitivity
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Multiplier applied on the host to relative mouse movement packets (`0.1` to `10.0`).
+            <br>
+            Sub-pixel fractional remainders are accumulated so slow movement is not dropped. Absolute mouse coordinates are unaffected.
+            <br>
+            This can also be overridden independently per paired client on the PIN page.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            1.0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mouse_sensitivity = 1.5
+            @endcode</td>
+    </tr>
+</table>
+
 ### high_resolution_scrolling
 
 <table>
@@ -1309,6 +1336,36 @@ Follow the default audio device when it changes. Enabled by default.
     <tr>
         <td>auto</td>
         <td>Change HDR to the requested state from the client if the display supports it.</td>
+    </tr>
+</table>
+
+### dd_dpi_scale
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Automatically switch the streamed display's Windows per-monitor DPI scaling percentage while streaming and restore the original DPI when streaming ends (or on host restart after an unexpected exit).
+            <br>
+            Applies across standard display device sessions, standalone streaming, TV and dummy plug profiles, and virtual displays. Values above the display's driver-reported maximum are clamped automatically.
+            <br>
+            This can also be overridden independently per paired client on the PIN page.
+            @note{Applies to Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}0@endcode (disabled)</td>
+    </tr>
+    <tr>
+        <td>Valid values</td>
+        <td colspan="2">@code{}0, 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            dd_dpi_scale = 200
+            @endcode</td>
     </tr>
 </table>
 

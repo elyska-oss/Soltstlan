@@ -425,6 +425,7 @@ namespace stream {
     std::string device_name;
     std::string device_uuid;
     crypto::client_grant_t grant;
+    double mouse_sensitivity {0.0};
 
     std::list<crypto::command_entry_t> do_cmds;
     std::list<crypto::command_entry_t> undo_cmds;
@@ -2196,7 +2197,7 @@ namespace stream {
     }
 
     int start(session_t &session, const std::string &addr_string) {
-      session.input = input::alloc(session.mail);
+      session.input = input::alloc(session.mail, session.mouse_sensitivity);
 
       session.broadcast_ref = broadcast.ref();
       if (!session.broadcast_ref) {
@@ -2267,6 +2268,7 @@ namespace stream {
       session->device_name = launch_session.device_name;
       session->device_uuid = launch_session.unique_id;
       session->grant = launch_session.grant;
+      session->mouse_sensitivity = launch_session.mouse_sensitivity;
 
       session->do_cmds = std::move(launch_session.client_do_cmds);
       session->undo_cmds = std::move(launch_session.client_undo_cmds);

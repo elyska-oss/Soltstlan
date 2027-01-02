@@ -536,6 +536,46 @@ namespace {
     EXPECT_EQ(reloaded->grant.current(), PERM::_no);
   }
 
+  TEST_F(PairingState, PersistsSanitizesAndPropagatesClientDpiAndMouseSensitivity) {
+    auto client = load(json::object());
+    ASSERT_TRUE(client);
+    EXPECT_EQ(client->dpi_scale, -1);
+    EXPECT_DOUBLE_EQ(client->mouse_sensitivity, 0.0);
+
+    // Malformed values in state file fall back to follow-global defaults.
+    client = load({{"dpi_scale", 137}, {"mouse_sensitivity", -2.5}});
+    ASSERT_TRUE(client);
+    EXPECT_EQ(client->dpi_scale, -1);
+    EXPECT_DOUBLE_EQ(client->mouse_sensitivity, 0.0);
+
+    // Persist explicit per-client overrides (e.g., iPad 300% DPI + 1.8x relative mouse).
+    ASSERT_TRUE(update_device_info("test-client", "iPad", "", {}, {}, PERM::_default, true, false, false, false, 300, 1.8));
+    take_paired_clients_for_test();
+    load_state();
+
+    const auto reloaded = paired_identity_for_test(PUBLIC_CERT);
+    ASSERT_TRUE(reloaded);
+    EXPECT_EQ(reloaded->dpi_scale, 300);
+    EXPECT_DOUBLE_EQ(reloaded->mouse_sensitivity, 1.8);
+
+    const auto listed = get_all_clients();
+    ASSERT_EQ(listed.size(), 1U);
+    EXPECT_EQ(listed.at(0).at("dpi_scale").get<int>(), 300);
+    EXPECT_DOUBLE_EQ(listed.at(0).at("mouse_sensitivity").get<double>(), 1.8);
+
+    const auto session = make_launch_session(false, false, {}, reloaded.get());
+    ASSERT_TRUE(session);
+    EXPECT_EQ(session->dpi_scale, 300);
+    EXPECT_DOUBLE_EQ(session->mouse_sensitivity, 1.8);
+
+    // Explicit client DPI disable (0) persists distinctly from follow-global (-1).
+    ASSERT_TRUE(update_device_info("test-client", "iPad", "", {}, {}, PERM::_default, true, false, false, false, 0, 25.0));
+    const auto updated = paired_identity_for_test(PUBLIC_CERT);
+    ASSERT_TRUE(updated);
+    EXPECT_EQ(updated->dpi_scale, 0);
+    EXPECT_DOUBLE_EQ(updated->mouse_sensitivity, 10.0);
+  }
+
   class PairingHttpHandlerTest: public testing::Test {
   protected:
     const bool old_enable_pairing = config::sunshine.enable_pairing;

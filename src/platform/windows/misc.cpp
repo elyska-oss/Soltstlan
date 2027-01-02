@@ -492,6 +492,31 @@ namespace platf {
     return file;
   }
 
+  std::error_code run_as_console_user(const std::function<std::error_code()> &callback) {
+    if (!callback) {
+      return std::make_error_code(std::errc::invalid_argument);
+    }
+
+    token_t process_token;
+    SE_TOKEN_USER identity {};
+    DWORD size = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process_token) ||
+        !GetTokenInformation(process_token.get(), TokenUser, &identity, sizeof(identity), &size)) {
+      return {static_cast<int>(GetLastError()), std::system_category()};
+    }
+
+    if (!IsWellKnownSid(identity.User.Sid, WinLocalSystemSid)) {
+      return callback();
+    }
+
+    token_t user_token {retrieve_users_token(false)};
+    if (!user_token) {
+      return std::make_error_code(std::errc::permission_denied);
+    }
+
+    return impersonate_current_user(user_token.get(), callback);
+  }
+
   // Attribute values must remain at stable addresses until the list is freed.
   // Populate the caller's storage directly, even when copy elision is disabled.
   std::error_code create_startup_info(STARTUPINFOEXW &startup_info, FILE *file, HANDLE *job) {

@@ -7,8 +7,10 @@
 // standard includes
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 // platform includes
 #include <Windows.h>
@@ -17,6 +19,14 @@
 namespace platf {
   // The caller owns the stream and must close it with fclose().
   [[nodiscard]] FILE *open_app_output_file(const std::string &path);
+
+  /**
+   * @brief Run a callback under the active console user's security context when running as SYSTEM.
+   *
+   * When already running as a regular user, runs the callback directly.
+   * Never requests elevated linked tokens.
+   */
+  std::error_code run_as_console_user(const std::function<std::error_code()> &callback);
 
   void print_status(const std::string_view &prefix, HRESULT status);
   HDESK syncThreadDesktop();
