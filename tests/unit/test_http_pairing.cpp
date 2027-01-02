@@ -563,7 +563,13 @@ namespace {
     EXPECT_EQ(listed.at(0).at("dpi_scale").get<int>(), 300);
     EXPECT_DOUBLE_EQ(listed.at(0).at("mouse_sensitivity").get<double>(), 1.8);
 
-    const auto session = make_launch_session(false, false, {}, reloaded.get());
+    const args_t args {
+      {"rikey", "000102030405060708090a0b0c0d0e0f"},
+      {"rikeyid", "1"},
+      {"mode", "1920x1080x60"},
+      {"appid", "1"}
+    };
+    const auto session = make_launch_session(false, false, args, reloaded.get());
     ASSERT_TRUE(session);
     EXPECT_EQ(session->dpi_scale, 300);
     EXPECT_DOUBLE_EQ(session->mouse_sensitivity, 1.8);
