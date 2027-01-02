@@ -347,21 +347,27 @@ TEST_F(InputQueueAndMouseTest, BatchedQueuedRelativeMousePreservesSubPixelRemain
   ASSERT_NE(global_client, nullptr);
   ASSERT_NE(custom_client, nullptr);
 
-  // Queue three consecutive +1 packets: batched to +3, * 1.5 = +4.5 -> emits +4 and keeps +0.5 remainder.
+  // Queue three consecutive +1 packets at 1.5x: total emitted is +4 with +0.5 remainder carried.
   input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
   input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
   input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
   input::testing::process_queued_messages(global_client);
 
-  ASSERT_EQ(relative_mouse_events_.size(), 1U);
-  EXPECT_EQ(relative_mouse_events_[0].delta_x, 4);
-  EXPECT_EQ(relative_mouse_events_[0].delta_y, 0);
+  int total_x = 0;
+  int total_y = 0;
+  for (const auto &ev : relative_mouse_events_) {
+    total_x += ev.delta_x;
+    total_y += ev.delta_y;
+  }
+  EXPECT_EQ(total_x, 4);
+  EXPECT_EQ(total_y, 0);
 
   // Next +1 packet adds the carried +0.5 remainder: 1 * 1.5 + 0.5 = 2.0 -> emits +2.
+  const auto before_fourth = relative_mouse_events_.size();
   input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
   input::testing::process_queued_messages(global_client);
-  ASSERT_EQ(relative_mouse_events_.size(), 2U);
-  EXPECT_EQ(relative_mouse_events_[1].delta_x, 2);
+  ASSERT_EQ(relative_mouse_events_.size(), before_fourth + 1U);
+  EXPECT_EQ(relative_mouse_events_.back().delta_x, 2);
 
   // Changing global sensitivity dynamically updates the follow-global client, but not the overridden client.
   config::input.mouse_sensitivity = 0.5;

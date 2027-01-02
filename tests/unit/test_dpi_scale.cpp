@@ -117,7 +117,7 @@ namespace {
   class fake_dpi_environment_t {
   public:
     struct display_state_t {
-      testing::mock_display_t info;
+      platf::dpi_scale::testing::mock_display_t info;
       dpi_scale_range_t range;
       bool active {true};
     };
@@ -150,17 +150,17 @@ namespace {
 
     ~fake_dpi_environment_t() {
       display_device::test_reset_display_device();
-      testing::reset_state();
-      testing::set_backend({});
+      platf::dpi_scale::testing::reset_state();
+      platf::dpi_scale::testing::set_backend({});
       std::error_code ec;
       std::filesystem::remove_all(temp_dir, ec);
     }
 
     void install_backend() {
-      testing::set_backend({
+      platf::dpi_scale::testing::set_backend({
         .enumerate = [this]() {
           std::lock_guard lock {mutex};
-          std::vector<testing::mock_display_t> out;
+          std::vector<platf::dpi_scale::testing::mock_display_t> out;
           for (const auto &[id, item] : displays) {
             if (item.active) {
               out.push_back(item.info);
@@ -278,7 +278,7 @@ namespace {
     ASSERT_TRUE(std::filesystem::exists(env.state_file));
 
     // Simulate abrupt host crash: drop in-memory state while leaving dpi_scale.state on disk.
-    testing::reset_state();
+    platf::dpi_scale::testing::reset_state();
     EXPECT_EQ(env.current_percent("{display-5k}"), 300);
 
     // Next startup init() recovers the saved DPI automatically and removes the recovery file.
