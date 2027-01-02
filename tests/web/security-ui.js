@@ -543,8 +543,14 @@ test('DPI scaling and relative mouse sensitivity save independently globally and
   assert.equal(await sensitivity.inputValue(), '1');
   await sensitivity.fill('1.6');
   await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
+  assert.equal(posts.at(-1).body.dd_dpi_scale, '200');
   assert.equal(posts.at(-1).body.mouse_sensitivity, 1.6);
+
+  await page.goto(origin + '/config.html#av');
+  await dpi.selectOption('0');
+  await submit(page, page.locator('.buttons .btn-primary'), '/api/config');
   assert.equal(Object.hasOwn(posts.at(-1).body, 'dd_dpi_scale'), false);
+  assert.equal(posts.at(-1).body.mouse_sensitivity, 1.6);
 
   await page.goto(origin + '/pin.html#PIN');
   await page.locator('#client-list .btn-primary').click();
