@@ -1183,6 +1183,7 @@ namespace display_device {
     DD_DATA.sm_instance.reset();
     DD_DATA.persistence_watch.reset();
     DD_DATA.test_retry_interval.reset();
+    DD_DATA.config_revert_delay = std::chrono::milliseconds::zero();
     DD_DATA.capture_outputs.clear();
   }
 #endif

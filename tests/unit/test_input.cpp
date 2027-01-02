@@ -39,6 +39,18 @@ namespace {
     return bytes;
   }
 
+  std::vector<std::uint8_t> make_rel_mouse_move_packet(std::int16_t delta_x, std::int16_t delta_y) {
+    NV_REL_MOUSE_MOVE_PACKET packet {};
+    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+    packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+    packet.deltaX = util::endian::big(delta_x);
+    packet.deltaY = util::endian::big(delta_y);
+
+    std::vector<std::uint8_t> bytes(sizeof(packet));
+    std::memcpy(bytes.data(), &packet, sizeof(packet));
+    return bytes;
+  }
+
   class InputQueueAndMouseTest: public ::testing::Test {
   protected:
     void SetUp() override {
@@ -319,4 +331,49 @@ TEST_F(InputQueueAndMouseTest, ScalesRelativeMouseWithFractionalAccumulationAndC
   const auto exact = scaler.scale(7, -9, 1.0);
   EXPECT_EQ(exact.first, 7);
   EXPECT_EQ(exact.second, -9);
+}
+
+TEST_F(InputQueueAndMouseTest, BatchedQueuedRelativeMousePreservesSubPixelRemainderAcrossClients) {
+  config::input.mouse_sensitivity = 1.5;
+
+  std::vector<std::shared_ptr<input::input_t>> scheduled;
+  input::testing::set_input_task_sink([&](std::shared_ptr<input::input_t> input) {
+    scheduled.push_back(std::move(input));
+  });
+
+  const crypto::client_grant_t full_grant {crypto::PERM::_full_access};
+  auto global_client = input::alloc(std::make_shared<safe::mail_raw_t>(), 0.0);
+  auto custom_client = input::alloc(std::make_shared<safe::mail_raw_t>(), 2.0);
+  ASSERT_NE(global_client, nullptr);
+  ASSERT_NE(custom_client, nullptr);
+
+  // Queue three consecutive +1 packets: batched to +3, * 1.5 = +4.5 -> emits +4 and keeps +0.5 remainder.
+  input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
+  input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
+  input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
+  input::testing::process_queued_messages(global_client);
+
+  ASSERT_EQ(relative_mouse_events_.size(), 1U);
+  EXPECT_EQ(relative_mouse_events_[0].delta_x, 4);
+  EXPECT_EQ(relative_mouse_events_[0].delta_y, 0);
+
+  // Next +1 packet adds the carried +0.5 remainder: 1 * 1.5 + 0.5 = 2.0 -> emits +2.
+  input::passthrough(global_client, make_rel_mouse_move_packet(1, 0), full_grant);
+  input::testing::process_queued_messages(global_client);
+  ASSERT_EQ(relative_mouse_events_.size(), 2U);
+  EXPECT_EQ(relative_mouse_events_[1].delta_x, 2);
+
+  // Changing global sensitivity dynamically updates the follow-global client, but not the overridden client.
+  config::input.mouse_sensitivity = 0.5;
+  relative_mouse_events_.clear();
+  input::passthrough(global_client, make_rel_mouse_move_packet(4, -2), full_grant);
+  input::passthrough(custom_client, make_rel_mouse_move_packet(4, -2), full_grant);
+  input::testing::process_queued_messages(global_client);
+  input::testing::process_queued_messages(custom_client);
+
+  ASSERT_EQ(relative_mouse_events_.size(), 2U);
+  EXPECT_EQ(relative_mouse_events_[0].delta_x, 2);
+  EXPECT_EQ(relative_mouse_events_[0].delta_y, -1);
+  EXPECT_EQ(relative_mouse_events_[1].delta_x, 8);
+  EXPECT_EQ(relative_mouse_events_[1].delta_y, -4);
 }

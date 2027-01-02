@@ -6,7 +6,10 @@
 
 // standard includes
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 // local includes
 #include "dpi_scale_policy.h"
@@ -46,4 +49,23 @@ namespace platf::dpi_scale {
    * @brief Best-effort restore during host shutdown.
    */
   void shutdown();
+
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    struct mock_display_t {
+      std::string device_id;
+      std::string gdi_name;
+      bool primary {false};
+    };
+
+    struct backend_t {
+      std::function<std::vector<mock_display_t>()> enumerate;
+      std::function<std::optional<dpi_scale_range_t>(const std::string &device_id)> get_range;
+      std::function<bool(const std::string &device_id, std::int32_t scale_rel)> set_rel;
+    };
+
+    void set_backend(backend_t backend);
+    void reset_state();
+  }  // namespace testing
+#endif
 }  // namespace platf::dpi_scale

@@ -62,6 +62,9 @@ namespace platf::dpi_scale {
       std::mutex mutex;
       std::filesystem::path persistence_path;
       std::optional<saved_dpi_t> saved;
+#ifdef SUNSHINE_TESTS
+      testing::backend_t test_backend {};
+#endif
     };
 
     state_t &state() {
@@ -153,6 +156,19 @@ namespace platf::dpi_scale {
     }
 
     std::vector<active_display_t> enumerate_active_displays() {
+#ifdef SUNSHINE_TESTS
+      if (const auto &backend = state().test_backend; backend.enumerate) {
+        std::vector<active_display_t> mocked;
+        for (const auto &d : backend.enumerate()) {
+          active_display_t entry;
+          entry.device_id = d.device_id;
+          entry.gdi_name = d.gdi_name;
+          entry.primary = d.primary;
+          mocked.push_back(std::move(entry));
+        }
+        return mocked;
+      }
+#endif
       std::vector<DISPLAYCONFIG_PATH_INFO> paths;
       std::vector<DISPLAYCONFIG_MODE_INFO> modes;
       LONG status = ERROR_GEN_FAILURE;
@@ -235,6 +251,11 @@ namespace platf::dpi_scale {
     }
 
     std::optional<dpi_scale_range_t> query_dpi_range_as_user(const active_display_t &display) {
+#ifdef SUNSHINE_TESTS
+      if (const auto &backend = state().test_backend; backend.get_range) {
+        return backend.get_range(display.device_id);
+      }
+#endif
       displayconfig_source_dpi_scale_get_t info {};
       info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE_VALUE;
       info.header.size = sizeof(info);
@@ -261,6 +282,11 @@ namespace platf::dpi_scale {
     }
 
     bool set_dpi_rel_as_user(const active_display_t &display, std::int32_t scale_rel) {
+#ifdef SUNSHINE_TESTS
+      if (const auto &backend = state().test_backend; backend.set_rel) {
+        return backend.set_rel(display.device_id, scale_rel);
+      }
+#endif
       displayconfig_source_dpi_scale_set_t info {};
       info.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE_VALUE;
       info.header.size = sizeof(info);
@@ -409,4 +435,21 @@ namespace platf::dpi_scale {
   void shutdown() {
     revert();
   }
+
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    void set_backend(backend_t backend) {
+      auto &st = state();
+      std::lock_guard lock {st.mutex};
+      st.test_backend = std::move(backend);
+    }
+
+    void reset_state() {
+      auto &st = state();
+      std::lock_guard lock {st.mutex};
+      st.saved.reset();
+      st.persistence_path.clear();
+    }
+  }  // namespace testing
+#endif
 }  // namespace platf::dpi_scale
