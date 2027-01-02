@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.1-beta.2 (2027-01-02)
+
+- Add automatic Windows per-monitor DPI scaling while streaming (`dd_dpi_scale`, default disabled, supporting standard Windows CCD steps `100%`–`500%`) with independent per-client overrides (`dpi_scale`: follow global, disabled, or `100%`–`500%`) on the PIN pairing page:
+  - Runs Windows CCD DPI queries and changes under the active console user's non-elevated security context (`run_as_console_user`) when `soltstlan.exe` runs as `NT AUTHORITY\SYSTEM`, clamping cleanly to the display's driver-reported maximum scale.
+  - Persists original DPI safely to `dpi_scale.state` (rejecting symlinks and Windows reparse points) and restores it automatically on stream end, display re-plug or host restart after an unexpected exit.
+  - Works across standard `display_device` sessions, standalone streaming (`dd_configuration_option = disabled`), TV ↔ dummy plug physical display profiles, and ephemeral virtual displays (without writing persistence for virtual displays).
+- Add host-side relative mouse sensitivity scaling (`mouse_sensitivity`, `0.1`–`10.0`, default `1.0`) with independent per-client overrides (`mouse_sensitivity`) on the PIN pairing page:
+  - Applies exclusively to relative mouse movement packets (desktop relative movement and 3D games) without altering absolute pointer coordinates, using sub-pixel fractional remainder accumulation so slow motion is never dropped.
+
+The Windows x64 installer remains unsigned. Existing security defaults, local-only privileged settings and pairing boundaries are preserved.
+
 ## 0.1.1-beta.1 (2027-01-01)
 
 - Upgrade Windows x64 prebuilt FFmpeg encoder libraries to **FFmpeg 8.1** (`LizardByte/build-deps` `v2026.1207.15500`, SHA-256 pinned with filtered `ffnvcodec` headers and unified bundled Opus 1.6.1).
